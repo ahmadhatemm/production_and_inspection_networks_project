@@ -29,7 +29,9 @@ typedef struct {
     uint32_t short_frames;
     uint32_t length_errors;
     uint32_t slip_drops;        /* packets thrown away by the SLIP decoder         */
-    uint32_t wrong_test_id;     /* good frame, but not production traffic          */
+    uint32_t wrong_test_id;     /* reserved: benchmark IDs are handled separately      */
+    uint32_t benchmark_ok;       /* valid ATR benchmark requests echoed                  */
+    uint32_t benchmark_bad;      /* invalid benchmark payload / unsupported size          */
     uint32_t bad_payload_len;   /* production frame whose payload is not 16 bytes  */
     uint32_t unexpected_type;   /* message type that the gateway should never send */
     uint32_t parts_sent;
@@ -99,3 +101,5 @@ void station_note_slip_drop(station_t *s);
 void station_tick(station_t *s, uint32_t now_ms);
 
 #endif
+
+

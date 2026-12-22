@@ -234,7 +234,21 @@ void station_on_packet(station_t *s, const uint8_t *raw, size_t raw_len, uint32_
     s->last_rx_ms = now;
 
     if (a.test_id != ATR_TEST_ID_PRODUCTION) {
-        s->stats.wrong_test_id++;
+        /* Milestone 2 USB benchmark: a non-zero test_id selects ATR echo mode.
+         * atr_parse() has already checked the CRC and exact record length. */
+        if (a.payload_len != 16u && a.payload_len != 64u && a.payload_len != 128u) {
+            s->stats.benchmark_bad++;
+            return;
+        }
+        for (uint16_t i = 0; i < a.payload_len; i++) {
+            if (a.payload[i] != (uint8_t)(a.seq + i)) {
+                s->stats.benchmark_bad++;
+                return;
+            }
+        }
+        /* Echo the exact validated ATR; the transport callback adds SLIP. */
+        s->tx(raw, raw_len, s->tx_ctx);
+        s->stats.benchmark_ok++;
         return;
     }
     if (a.payload_len != ATR_PROD_PAYLOAD_LEN) {
@@ -310,3 +324,5 @@ void station_init(station_t *s, station_tx_fn tx, void *tx_ctx, uint32_t now)
     s->state = STATION_IDLE;
     s->next_hb_ms = now;                /* first heartbeat on the first tick */
 }
+
+
