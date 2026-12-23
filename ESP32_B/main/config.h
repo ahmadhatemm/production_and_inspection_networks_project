@@ -13,16 +13,16 @@
 #include "secrets.h"
 #endif
 #ifndef WIFI_SSID
-#define WIFI_SSID        "The's S23"
+#define WIFI_SSID        "CHANGE_ME"
 #endif
 #ifndef WIFI_PASSWORD
-#define WIFI_PASSWORD    "TheAmazingA72"
+#define WIFI_PASSWORD    "CHANGE_ME"
 #endif
 #ifndef GATEWAY_IP
-#define GATEWAY_IP       "10.236.90.185"
+#define GATEWAY_IP       "192.168.1.10"
 #endif
 #ifndef MQTT_PASSWORD
-#define MQTT_PASSWORD    "1234"
+#define MQTT_PASSWORD    "CHANGE_ME"
 #endif
 #define GATEWAY_PORT     5000            /* contract: gateway listens on TCP port 5000    */
 
