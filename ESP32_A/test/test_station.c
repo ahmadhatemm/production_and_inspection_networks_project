@@ -577,9 +577,9 @@ static void test_bad_input(void)
     gw_raw(&s, frame, n);
     CHECK(s.stats.length_errors == 1);
 
-    n = atr_build(frame, sizeof(frame), 7, 0, payload, 16);          /* some other test_id */
+    n = atr_build(frame, sizeof(frame), 7, 0, payload, 16);          /* a benchmark record with a wrong payload */
     gw_raw(&s, frame, n);
-    CHECK(s.stats.wrong_test_id == 1 && s.stats.cmds_accepted == 0);
+    CHECK(s.stats.benchmark_bad == 1 && s.stats.cmds_accepted == 0);
 
     memset(big, 0x55, sizeof(big));
     n = atr_build(frame, sizeof(frame), 0, 0, big, 64);              /* production frames carry 16 bytes */

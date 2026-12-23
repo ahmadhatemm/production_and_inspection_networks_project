@@ -5,8 +5,13 @@ __pycache__/
 venv/
 .pytest_cache/
 
+# Passwords: never on GitHub
+secrets.h
+gateway/mosquitto/passwd
+
 # ESP-IDF generated build files
 build/
+managed_components/
 
 # Runtime logs
 *.log
@@ -15,3 +20,6 @@ gateway/logs/
 # IDE files
 .vscode/
 .idea/
+
+# Miscellaneous 
+*.pdf 

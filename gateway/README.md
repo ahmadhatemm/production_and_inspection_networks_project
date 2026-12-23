@@ -1,6 +1,6 @@
 # Gateway
 
-The PC between the operator dashboard and the two ESP32 boards (MCT 431 project, Milestone 1: production mode).
+The PC between the operator dashboard and the two ESP32 boards (MCT 431 project). For MQTT and benchmark mode see `../MILESTONE2.md`.
 
 ```
  ESP32 A  --USB serial (SLIP + ATR, 115200 8N1)-->  +---------+  --HTTP / WebSocket, port 8080-->  Dashboard
@@ -22,7 +22,7 @@ cd D:\Networks\Project\gateway
 python -m pip install -r requirements.txt
 ```
 
-(`pyserial` for the COM port, `aiohttp` for HTTP and WebSocket.)
+(`pyserial` for the COM port, `aiohttp` for HTTP and WebSocket, `paho-mqtt` for MQTT.)
 
 ## Run
 
@@ -35,7 +35,7 @@ python gateway.py --serial COM10
 ```
 
    To open the dashboard from the gateway itself, add `--ui-dir ..\ui\ui` and browse to `http://localhost:8080/`.
-4. Set `GATEWAY_IP` in `ESP32_B/main/config.h` to this PC's IPv4 address (`ipconfig`), and power ESP32 B. It connects to TCP port 5000.
+4. Set `GATEWAY_IP` in `ESP32_B/main/secrets.h` to this PC's IPv4 address (`ipconfig`), and power ESP32 B. It connects to TCP port 5000.
 5. Allow Python through **Windows Defender Firewall** for private networks. Ports needed: **5000** (ESP32 B) and **8080** (dashboard). Without this, B shows `cannot connect ... (no answer)`.
 
 What you should see on the console: `ESP32 B connected`, `esp32_a connected`, then the dashboard shows both devices green. Heartbeats are written to the log file only (add `-v` to see them on the console).

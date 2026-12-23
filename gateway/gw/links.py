@@ -34,13 +34,14 @@ class SerialLink:
         self._next_try = 0
         self._last_error = ""
         self._reported_drops = 0
+        self.paused = False             # True while the benchmark uses the port
 
     @property
     def is_open(self) -> bool:
         return self.ser is not None
 
     def ensure_open(self, now: int) -> None:
-        if self.ser is not None or self.port is None or now < self._next_try:
+        if self.ser is not None or self.port is None or self.paused or now < self._next_try:
             return
         self._next_try = now + self.reopen_ms
         if serial is None:
@@ -101,6 +102,12 @@ class SerialLink:
             self._fail(str(e))
             return False
 
+    def pause(self) -> None:
+        """Releases the port, because only one user can have it open. Set paused = False to open it again."""
+        self.paused = True
+        if self.ser is not None:
+            self._fail("released for the benchmark")
+
     def close(self) -> None:
         if self.ser is not None:
             self._fail("shutting down")
@@ -120,6 +127,7 @@ class BServer:
         self.on_message, self.on_closed, self.log = on_message, on_closed, log
         self.writer: Optional[asyncio.StreamWriter] = None
         self.gen = 0
+        self.peer_ip = ""                       # where ESP32 B connected from, used by the benchmark
         self.server: Optional[asyncio.base_events.Server] = None
 
     async def start(self) -> None:
@@ -178,6 +186,7 @@ class BServer:
         self.gen += 1
         gen = self.gen
         self.writer = writer
+        self.peer_ip = peer[0]
         self.log("SYS", f"TCP connection from {peer}")
         decoder = FrameDecoder(self.max_body)
         try:

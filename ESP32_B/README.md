@@ -6,7 +6,7 @@ Full line-by-line explanation, the list of decisions the contract leaves open, a
 
 ## Before you build
 
-1. Edit `main/config.h`: `WIFI_SSID`, `WIFI_PASSWORD`, `GATEWAY_IP`. (`GATEWAY_PORT` is 5000 from the contract.)
+1. Copy `main/secrets.example.h` to `main/secrets.h` and fill in `WIFI_SSID`, `WIFI_PASSWORD`, `GATEWAY_IP` and `MQTT_PASSWORD`. Git ignores `secrets.h`, so it never reaches GitHub. (`GATEWAY_PORT` is 5000 from the contract.)
 2. In VS Code open **this folder** (`ESP32_B`) with File > Open Folder, select target `esp32` and your COM port.
 3. ESP-IDF: Build Project, Flash Device, Monitor Device.
 
@@ -21,8 +21,10 @@ Monitor lines such as `EVT link up`, `TX {"type":"HELLO",...}`, a heartbeat each
 ```
 CMakeLists.txt, sdkconfig.defaults
 main/
-  config.h      all tunable numbers and the Wi-Fi/gateway settings
-  main.c        Wi-Fi start-up, LED, app_main (the only ESP-IDF file)
+  config.h      all tunable numbers
+  secrets.h     your Wi-Fi, gateway address and MQTT password (you create it, not in git)
+  bench_*.c     benchmark mode, see MILESTONE2.md
+  main.c        Wi-Fi start-up, LED, app_main
   link.c/.h     TCP connection, reconnect (lwIP on the board, POSIX on a PC)
   tcpframe.*    4-byte big-endian length framing
   jsonmini.*    flat JSON object reader
@@ -36,7 +38,7 @@ test/
 ## Testing
 
 - Without a board: `cd test && make -f test.mk` (needs gcc; use WSL or MSYS2 on Windows).
-- With a board and no gateway yet: run `python test/host_check_b.py` on a PC on the same network, set `GATEWAY_IP` to that PC's address, allow Python through the firewall, flash, and watch the 24 checks.
+- With a board and no gateway yet: run `python test/host_check_b.py` on a PC on the same network, set `GATEWAY_IP` (in `secrets.h`) to that PC's address, allow Python through the firewall, flash, and watch the 24 checks.
 - The Wi-Fi/lwIP code could only be syntax-checked off the board. The first flash is its first real test.
 
 ## Gateway must know

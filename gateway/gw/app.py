@@ -7,17 +7,24 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import threading
 import time
 from typing import Optional
 
 from aiohttp import web
 
-from . import serialproto as sp
+from . import bench_links as bl
+from .bench import run_benchmark
 from .config import Config
 from .engine import Engine
 from .evidence import Evidence
 from .links import BServer, SerialLink
 from .server import build_app, dumps
+
+
+def _reject_constant(name: str):
+    raise ValueError(f"{name} is not valid JSON")
 
 
 class _IO:
@@ -41,6 +48,12 @@ class _IO:
     def emit(self, msg: dict) -> None:
         self.gw.broadcast(msg)
 
+    def start_benchmark(self, cmd_id: int, spec: dict) -> None:
+        self.gw.bench_task = asyncio.ensure_future(self.gw.benchmark(spec))
+
+    def stop_benchmark(self) -> None:
+        self.gw.bench_stop.set()
+
     def log(self, tag: str, text: str) -> None:
         self.gw.evidence.log(tag, text)
 
@@ -60,6 +73,10 @@ class Gateway:
         self.bserver = BServer(cfg.b_host, cfg.b_port, cfg.tcp_max_body,
                                on_message=self._on_b_message, on_closed=self._on_b_closed, log=self.log)
         self.clients: set = set()                  # one queue per connected WebSocket
+        self.mqtt = None                           # the MqttBridge, if a broker was given
+        self.bench_stop = threading.Event()
+        self.bench_task: Optional[asyncio.Task] = None
+        self.bench_folder = os.path.join(log_dir or ".", "benchmark")
         self._runner: Optional[web.AppRunner] = None
         self._ticker: Optional[asyncio.Task] = None
         self.http_port = cfg.http_port             # the real port once started (useful when 0 was asked for)
@@ -74,6 +91,8 @@ class Gateway:
         self.evidence.log(tag, text)
 
     def broadcast(self, msg: dict) -> None:
+        if self.mqtt is not None:
+            self.mqtt.publish(msg)
         text = dumps(msg)
         for q in list(self.clients):
             try:
@@ -81,6 +100,61 @@ class Gateway:
             except asyncio.QueueFull:              # a dashboard that stopped reading must not slow the gateway
                 self.clients.discard(q)
                 self.log("SYS", "WebSocket client dropped: it was not reading")
+
+    def run_command(self, name: str, raw: bytes, source: str) -> tuple[int, dict]:
+        """One operator command, from HTTP or MQTT. Both use the same checks and the same log."""
+        self.log("OP-RX", f"{source} {raw.decode('utf-8', 'replace')}")
+        try:
+            body = json.loads(raw.decode("utf-8"), parse_constant=_reject_constant)
+        except (ValueError, UnicodeDecodeError):
+            status, out = 400, {"ok": False, "cmd_id": None,
+                                "error": {"code": "MALFORMED", "message": "the request body is not valid JSON"}}
+        else:
+            status, out = self.engine.handle_command(name, body, self.now())
+        self.log("OP-TX", f"{status} {dumps(out)}")
+        return status, out
+
+    # ---- benchmark mode (Milestone 2) --------------------------------------------
+
+    def make_link(self, transport: str):
+        """The link object for one protocol."""
+        c = self.cfg
+        if transport == "serial":
+            if self.serial.port is None:
+                raise RuntimeError("start the gateway with --serial")
+            return bl.SerialLink(self.serial.port, c.serial_baud)
+        if transport in ("mqtt_qos0", "mqtt_qos1"):
+            if not c.mqtt_host:
+                raise RuntimeError("start the gateway with --mqtt")
+            return bl.MqttLink(c.mqtt_host, c.mqtt_port, c.mqtt_user, c.mqtt_password, qos=int(transport[-1]))
+        ip = c.bench_b_ip or self.bserver.peer_ip
+        if not ip:
+            raise RuntimeError("ESP32 B has not connected yet, so its address is unknown")
+        if transport == "tcp":
+            return bl.TcpLink(ip, c.bench_tcp_port)
+        if transport == "udp":
+            return bl.UdpLink(ip, c.bench_udp_port)
+        return bl.ModbusLink(ip, c.bench_modbus_port)
+
+    async def benchmark(self, spec: dict) -> None:
+        """Runs the benchmark in a second thread, so the gateway keeps answering meanwhile."""
+        loop = asyncio.get_running_loop()
+
+        def on_result(result: dict) -> None:       # called in the second thread
+            msg = {"v": 1, "type": "benchmark_result", "ts": int(time.time() * 1000), **result}
+            loop.call_soon_threadsafe(self.log, "BENCH", dumps(result))
+            loop.call_soon_threadsafe(self.broadcast, msg)
+
+        self.bench_stop.clear()
+        if spec["transport"] in ("serial", "all"):
+            self.serial.pause()                    # the benchmark needs the COM port for itself
+        error = None
+        try:
+            await asyncio.to_thread(run_benchmark, self.make_link, spec, self.bench_folder, on_result, self.bench_stop)
+        except Exception as e:
+            error = str(e)
+        self.serial.paused = False
+        self.engine.benchmark_done(error)
 
     # ---- callbacks from the TCP server -------------------------------------------
 
@@ -106,9 +180,18 @@ class Gateway:
             self.http_port = sockets[0].getsockname()[1]
         self.log("SYS", f"operator API on http://{self.cfg.http_host}:{self.http_port}  (WebSocket ws://...:{self.http_port}/ws)"
                         + (f"; dashboard files from {self.ui_dir}" if self.ui_dir else ""))
+        if self.cfg.mqtt_host:
+            from .mqtt_bridge import MqttBridge    # only needs paho-mqtt when MQTT is used
+            self.mqtt = MqttBridge(self.cfg, asyncio.get_running_loop(), self.run_command, self.log)
+            self.mqtt.start()
         self._ticker = asyncio.ensure_future(self._tick_loop())
 
     async def stop(self) -> None:
+        self.bench_stop.set()
+        if self.bench_task is not None:
+            await self.bench_task                  # it stops within about a second
+        if self.mqtt is not None:
+            self.mqtt.stop()
         if self._ticker is not None:
             self._ticker.cancel()
             try:

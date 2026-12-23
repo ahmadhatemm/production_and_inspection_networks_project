@@ -4,13 +4,35 @@
 /* Every tunable number of ESP32 B, in one place.
  * Values marked "contract" come from Interface Contract v1. If the team changes
  * the contract, change them here.
- * Values marked "EDIT" must be set for your own network before you build. */
+ * Wi-Fi name, passwords and the gateway's address are set in secrets.h. */
 
-/* ---- Network (EDIT) ----------------------------------------------------- */
-#define WIFI_SSID        "WE_18D593"     /* the gateway's hotspot name                    */
-#define WIFI_PASSWORD    "828f25b3"     /* its password; "" for an open network          */
-#define GATEWAY_IP       "192.168.100.12"   /* the gateway's fixed address on that network   */
+/* ---- Network ------------------------------------------------------------- */
+/* Your real values go in secrets.h, which git ignores, so they never reach GitHub.
+ * Copy secrets.example.h to secrets.h and edit it. */
+#if __has_include("secrets.h")
+#include "secrets.h"
+#endif
+#ifndef WIFI_SSID
+#define WIFI_SSID        "CHANGE_ME"
+#endif
+#ifndef WIFI_PASSWORD
+#define WIFI_PASSWORD    "CHANGE_ME"
+#endif
+#ifndef GATEWAY_IP
+#define GATEWAY_IP       "192.168.1.10"
+#endif
+#ifndef MQTT_PASSWORD
+#define MQTT_PASSWORD    "CHANGE_ME"
+#endif
 #define GATEWAY_PORT     5000            /* contract: gateway listens on TCP port 5000    */
+
+/* ---- Benchmark mode (Milestone 2) --------------------------------------- */
+#define BENCH_TCP_PORT    6001
+#define BENCH_UDP_PORT    6002
+#define BENCH_MODBUS_PORT 502           /* the standard Modbus TCP port                    */
+#define MQTT_USER         "esp32b"
+#define BENCH_TOPIC_REQ   "mct431/bench/req"     /* gateway -> ESP32 B */
+#define BENCH_TOPIC_RESP  "mct431/bench/resp"    /* ESP32 B -> gateway */
 
 /* ---- Identity (contract: HELLO) ----------------------------------------- */
 #define DEVICE_NAME      "esp32_b"

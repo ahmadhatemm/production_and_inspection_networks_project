@@ -6,6 +6,7 @@ also override any value from the command line without editing this file:
 
     python gateway.py --serial COM10 --set ack_timeout_ms=200 --set queue_capacity=3
 """
+import os
 from dataclasses import dataclass
 from typing import Optional
 
@@ -20,6 +21,16 @@ class Config:
     b_host: str = "0.0.0.0"
     b_port: int = 5000                  # ESP32 B connects here
     serial_baud: int = 115200           # ESP32 A, 8N1
+
+    # ---- MQTT and benchmark mode (Milestone 2) ----------------------------------
+    mqtt_host: str = ""                 # address of the broker; empty = MQTT is off
+    mqtt_port: int = 1883
+    mqtt_user: str = "gateway"
+    mqtt_password: str = os.environ.get("MQTT_PASSWORD", "")    # not written in the code, so it never reaches GitHub
+    bench_b_ip: str = ""                # empty = the address ESP32 B connected from
+    bench_tcp_port: int = 6001          # these three must match ESP32_B/main/config.h
+    bench_udp_port: int = 6002
+    bench_modbus_port: int = 502
 
     # ---- Reliability (contract) -----------------------------------------------
     ack_timeout_ms: int = 500           # wait this long for an acknowledgement

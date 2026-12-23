@@ -1,0 +1,14 @@
+# Which topics each user may use
+
+user gateway
+topic readwrite mct431/#
+
+user operator
+topic write mct431/cmd/#
+topic read mct431/reply
+topic read mct431/status
+topic read mct431/events
+
+user esp32b
+topic read mct431/bench/req
+topic write mct431/bench/resp

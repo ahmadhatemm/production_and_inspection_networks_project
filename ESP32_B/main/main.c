@@ -12,7 +12,9 @@
  * log of every message (direction, content, and what the station decided). Open
  * "ESP-IDF: Monitor Device" to watch it.
  *
- * Before building, set WIFI_SSID, WIFI_PASSWORD and GATEWAY_IP in config.h.
+ * Benchmark mode (Milestone 2) runs beside this in its own tasks: bench_net.c and bench_mqtt.c.
+ *
+ * Before building, copy secrets.example.h to secrets.h and fill it in.
  */
 #include <stdarg.h>
 #include <stdbool.h>
@@ -30,6 +32,7 @@
 #include "esp_wifi.h"
 #include "nvs_flash.h"
 
+#include "bench.h"
 #include "config.h"
 #include "link.h"
 #include "station.h"
@@ -188,12 +191,18 @@ void app_main(void)
 
     net_say("ESP32 B %s starting: Wi-Fi \"%s\", gateway %s:%d", FW_VERSION, WIFI_SSID, GATEWAY_IP, GATEWAY_PORT);
     if (strcmp(WIFI_SSID, "CHANGE_ME") == 0) {
-        net_say("WARNING: config.h still has the placeholder Wi-Fi name. Edit it, then build and flash again.");
+        net_say("WARNING: no Wi-Fi name set. Copy secrets.example.h to secrets.h, edit it, then build and flash again.");
     }
     led_setup();
     station_init(&s_station, NULL, log_cb, NULL);
     link_init(&s_link, &s_station, GATEWAY_IP, GATEWAY_PORT, &env);
     wifi_start();
+
+    /* benchmark mode: each protocol waits for test records in its own task */
+    xTaskCreate(bench_tcp_task, "bench_tcp", 4096, NULL, 5, NULL);
+    xTaskCreate(bench_udp_task, "bench_udp", 4096, NULL, 5, NULL);
+    xTaskCreate(bench_modbus_task, "bench_modbus", 4096, NULL, 5, NULL);
+    bench_mqtt_start();
 
     for (;;) {
         link_step(&s_link);

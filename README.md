@@ -172,8 +172,8 @@ The Gateway communicates with ESP32 A through its USB serial interface.
 ### 6.2 Configure ESP32 B
 
 1. Open the `ESP32_B` project in the ESP-IDF environment.
-2. Configure the Wi-Fi credentials.
-3. Set `GATEWAY_IP` in `ESP32_B/main/config.h` to the Gateway computer's Wi-Fi IPv4 address.
+2. Copy `ESP32_B/main/secrets.example.h` to `secrets.h` and set the Wi-Fi credentials there (this file is never committed).
+3. Set `GATEWAY_IP` in `ESP32_B/main/secrets.h` to the Gateway computer's Wi-Fi IPv4 address.
 4. Build and flash the firmware.
 5. Power ESP32 B and verify that it connects to the Gateway over TCP port 5000.
 

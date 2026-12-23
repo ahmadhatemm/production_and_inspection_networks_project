@@ -3,6 +3,7 @@
 
     python gateway.py --serial COM10                       ESP32 A on COM10, ESP32 B connects to TCP 5000
     python gateway.py --serial COM10 --ui-dir ..\\ui\\ui    also serve the dashboard on http://localhost:8080/
+    python gateway.py --serial COM10 --mqtt 127.0.0.1      also use the MQTT broker on this PC
     python gateway.py --help
 """
 from __future__ import annotations
@@ -40,7 +41,7 @@ def apply_overrides(cfg: Config, pairs: list[str]) -> None:
 
 
 def main(argv=None) -> int:
-    p = argparse.ArgumentParser(description="MCT 431 gateway (Milestone 1: production mode)")
+    p = argparse.ArgumentParser(description="MCT 431 gateway (production and benchmark mode)")
     p.add_argument("--serial", metavar="PORT", help="ESP32 A's serial port, e.g. COM10 or /dev/ttyUSB0 "
                                                     "(or a pyserial URL such as socket://127.0.0.1:7000). "
                                                     "Without it the gateway runs with ESP32 A shown as not connected.")
@@ -49,6 +50,8 @@ def main(argv=None) -> int:
     p.add_argument("--http-port", type=int, default=8080, help="operator HTTP and WebSocket port (default 8080)")
     p.add_argument("--b-host", default="0.0.0.0", help="address ESP32 B connects to (default 0.0.0.0)")
     p.add_argument("--b-port", type=int, default=5000, help="TCP port for ESP32 B (default 5000)")
+    p.add_argument("--mqtt", default="", metavar="HOST", help="address of the MQTT broker, e.g. 127.0.0.1. Its password is read "
+                                                               "from the environment variable MQTT_PASSWORD. Without it MQTT is off.")
     p.add_argument("--ui-dir", metavar="DIR", help="folder with the dashboard (index.html); served at / on the HTTP port")
     p.add_argument("--log-dir", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "logs"),
                    help="where the evidence log files go (default: logs next to gateway.py)")
@@ -60,6 +63,7 @@ def main(argv=None) -> int:
     cfg.http_host, cfg.http_port = args.http_host, args.http_port
     cfg.b_host, cfg.b_port = args.b_host, args.b_port
     cfg.serial_baud = args.baud
+    cfg.mqtt_host = args.mqtt
     apply_overrides(cfg, args.set)
     if args.ui_dir and not os.path.isfile(os.path.join(args.ui_dir, "index.html")):
         raise SystemExit(f"--ui-dir: no index.html in {args.ui_dir}")

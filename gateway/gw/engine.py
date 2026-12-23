@@ -11,6 +11,8 @@ The `io` object provides:
     close_b() -> None                 drop the TCP connection to ESP32 B
     a_open() -> bool                  is the serial port to ESP32 A open
     emit(msg: dict) -> None           a WebSocket message for the operator
+    start_benchmark(cmd_id, spec)     run the benchmark in the background, then call engine.benchmark_done()
+    stop_benchmark() -> None          ask a running benchmark to stop
     log(tag: str, text: str) -> None  one line of evidence (tags: A-TX A-RX B-TX B-RX OP-RX OP-TX EVT SYS)
     wall_ms() -> int                  Unix time in ms, for the "ts" field only
 
@@ -26,7 +28,7 @@ from collections import OrderedDict, defaultdict
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
-from . import bproto
+from . import bench, bproto
 from . import serialproto as sp
 from .config import U32_MAX, Config
 
@@ -42,6 +44,8 @@ ALLOWED_STATES = {
     "fault/clear": {"fault"},
     "config/inspection": {"idle", "paused"},
     "mode": {"idle"},
+    "benchmark/start": {"idle"},
+    "benchmark/stop": {"idle"},
 }
 COMMAND_NAMES = set(ALLOWED_STATES)
 
@@ -134,6 +138,7 @@ class Engine:
         self.b = Device(DEV_B)
         self.state = "idle"
         self.mode = "production"
+        self.benchmark: Optional[Command] = None    # the benchmark/start command that is running now
         self.params: dict = {"cycle_time_ms": cfg.default_cycle_time_ms,
                              "inspect_time_ms": cfg.default_inspect_time_ms, "N": None, "K": None}
         self.batch = Batch()
@@ -283,6 +288,15 @@ class Engine:
             if m not in ("production", "benchmark"):
                 raise ValueError('mode must be "production" or "benchmark"')
             return {"mode": m}
+        if name == "benchmark/start":
+            # only "transport" is required: the defaults are the full test matrix of the project description
+            body = {"count": 500, "repetitions": 3, "fault": "none", **body}
+            if body.get("transport") not in bench.TRANSPORTS + ("all",):
+                raise ValueError(f"transport must be all or one of {', '.join(bench.TRANSPORTS)}")
+            if body["fault"] not in bench.FAULTS:
+                raise ValueError(f"fault must be one of {', '.join(bench.FAULTS)}")
+            return {"transport": body["transport"], "fault": body["fault"],
+                    "count": integer("count", 2, 10000), "repetitions": integer("repetitions", 1, 10)}
         return {}
 
     def _decide(self, name: str, cmd_id: int, f: dict, now: int) -> tuple[int, dict]:
@@ -292,13 +306,17 @@ class Engine:
 
         if name == "batch/start":
             if self.mode != "production":
-                return 409, self._err(cmd_id, "INVALID_STATE", "start is not valid in benchmark mode (Milestone 2): set mode to production")
+                return 409, self._err(cmd_id, "INVALID_STATE", "start is not valid in benchmark mode: set mode to production")
             if self.params["N"] is None or self.params["K"] is None:
                 return 409, self._err(cmd_id, "INVALID_STATE",
                                       "the inspection rule is not set: send config/inspection (N, K) before start")
             missing = [d.name for d in (self.a, self.b) if not d.connected]
             if missing:
                 return 503, self._err(cmd_id, "DEVICE_NOT_READY", f"not connected: {', '.join(missing)}")
+        elif name == "mode" and self.benchmark is not None:
+            return 409, self._err(cmd_id, "INVALID_STATE", "a benchmark is running: wait for it, or send benchmark/stop")
+        elif name == "benchmark/start" and (self.mode != "benchmark" or self.benchmark is not None):
+            return 409, self._err(cmd_id, "INVALID_STATE", "set mode to benchmark first, and run one benchmark at a time")
         elif name == "config/inspection" and not self.b.connected:
             return 503, self._err(cmd_id, "DEVICE_NOT_READY", f"not connected: {DEV_B}")
 
@@ -323,11 +341,22 @@ class Engine:
         elif name == "mode":
             self.mode = f["mode"]
             self._finish_local(self._new_command(cmd_id, name))
+        elif name == "benchmark/start":
+            self.benchmark = self._new_command(cmd_id, name)
+            self.io.start_benchmark(cmd_id, f)      # benchmark_done() reports the completion
+        elif name == "benchmark/stop":
+            self.io.stop_benchmark()
+            self._finish_local(self._new_command(cmd_id, name))
         elif name == "fault/clear":
             self.fault = None
             self._set_state("idle")
             self._finish_local(self._new_command(cmd_id, name))
         return 200, {"ok": True, "cmd_id": cmd_id, "stage": "accepted", "state": self.state, "duplicate": False}
+
+    def benchmark_done(self, error: Optional[str]) -> None:
+        """The benchmark has finished (error is None) or failed."""
+        cmd, self.benchmark = self.benchmark, None
+        self._cmd_event(cmd, "failed" if error else "completed", error)
 
     def _do_start(self, cmd_id: int, f: dict, now: int) -> None:
         self.params["cycle_time_ms"] = f["cycle_time_ms"]

@@ -1,5 +1,7 @@
 # Milestone 2 ESP firmware notes
 
+> Older notes. The ESP32 B benchmark, topics and register map listed below as missing now exist: see `MILESTONE2.md`.
+
 ## Added in this working copy
 
 ESP32 A now has a USB/SLIP ATR benchmark echo path in `ESP32_A/main/station.c`. Production remains selected by `test_id == 0`. A non-zero `test_id` is treated as a benchmark record only when:

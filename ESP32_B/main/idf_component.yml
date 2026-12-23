@@ -1,0 +1,3 @@
+# ESP-IDF 6 no longer includes MQTT. The build downloads it from this line (needs internet once).
+dependencies:
+  espressif/mqtt: "^1.0.0"

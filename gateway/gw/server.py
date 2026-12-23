@@ -1,6 +1,7 @@
 """The operator side: HTTP commands and the WebSocket event stream on one port (default 8080).
 
   POST /api/v1/batch/start | batch/pause | batch/resume | batch/stop | config/inspection | mode | fault/clear
+  POST /api/v1/benchmark/start | benchmark/stop
   GET  /api/v1/status
   GET  /api/v1/batch/report
   GET  /ws                       (WebSocket, gateway to dashboard only)
@@ -34,10 +35,6 @@ def dumps(obj: dict) -> str:
     return json.dumps(obj, separators=(",", ":"))
 
 
-def _reject_constant(name: str):
-    raise ValueError(f"{name} is not valid JSON")
-
-
 @web.middleware
 async def cors_middleware(request: web.Request, handler):
     if request.method == "OPTIONS":
@@ -58,16 +55,7 @@ def build_app(gw: "Gateway", ui_dir: Optional[str] = None) -> web.Application:
         return web.Response(status=status, text=dumps(body), content_type="application/json")
 
     async def command(request: web.Request, name: str) -> web.Response:
-        raw = await request.read()
-        gw.log("OP-RX", f"POST {request.path} {raw.decode('utf-8', 'replace')}")
-        try:
-            body = json.loads(raw.decode("utf-8"), parse_constant=_reject_constant)
-        except (ValueError, UnicodeDecodeError):
-            status, out = 400, {"ok": False, "cmd_id": None,
-                                "error": {"code": "MALFORMED", "message": "the request body is not valid JSON"}}
-        else:
-            status, out = gw.engine.handle_command(name, body, gw.now())
-        gw.log("OP-TX", f"{status} {dumps(out)}")
+        status, out = gw.run_command(name, await request.read(), f"POST {request.path}")
         return reply(status, out)
 
     async def status(request: web.Request) -> web.Response:
