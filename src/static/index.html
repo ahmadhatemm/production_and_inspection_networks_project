@@ -76,6 +76,95 @@
         </div>
     </section>
 
+    <!-- Milestone 2: Benchmark Results Panel -->
+    <section id="benchmark-panel" class="benchmark-drawer hidden">
+        <div class="report-top">
+            <div>
+                <h2>Benchmark Results</h2>
+                <span id="bm-subtitle" class="brand-sub">Transport performance &amp; HTTP/WS vs. MQTT comparison</span>
+            </div>
+            <div class="bm-header-actions">
+                <span id="bm-transport-badge" class="status-pill pill-info">TRANSPORT: --</span>
+                <button id="btn-export-bm-csv" class="btn-outline" disabled>Export Benchmark CSV</button>
+                <button id="btn-clear-bm" class="btn-outline">Clear</button>
+                <button id="btn-close-bm" class="btn-outline">Hide</button>
+            </div>
+        </div>
+
+        <div class="bm-metrics-grid">
+            <div class="bm-metric-card">
+                <span class="bm-label">Avg Latency</span>
+                <strong id="bm-avg-latency" class="bm-value mono">-- ms</strong>
+            </div>
+            <div class="bm-metric-card">
+                <span class="bm-label">Max / P95 Latency</span>
+                <strong id="bm-max-latency" class="bm-value mono">-- ms</strong>
+            </div>
+            <div class="bm-metric-card">
+                <span class="bm-label">Jitter</span>
+                <strong id="bm-jitter" class="bm-value mono">-- ms</strong>
+            </div>
+            <div class="bm-metric-card">
+                <span class="bm-label">Throughput</span>
+                <strong id="bm-throughput" class="bm-value bm-value-green mono">-- pps</strong>
+            </div>
+            <div class="bm-metric-card">
+                <span class="bm-label">Retries / Dropped</span>
+                <strong id="bm-retries" class="bm-value bm-value-amber mono">0 / 0</strong>
+            </div>
+        </div>
+
+        <div id="bm-delta-bar" class="bm-delta-bar hidden"></div>
+
+        <div class="bm-tables-stack">
+            <div>
+                <div class="bm-subhead">Side-by-Side Transport Comparison (Mean Across Runs)</div>
+                <div class="table-scroll bm-table-scroll">
+                    <table id="table-bm-compare">
+                        <thead>
+                            <tr>
+                                <th>Transport</th>
+                                <th>Runs</th>
+                                <th>Mean Avg Lat (ms)</th>
+                                <th>Mean Max Lat (ms)</th>
+                                <th>Mean Jitter (ms)</th>
+                                <th>Mean Throughput (pps)</th>
+                                <th>Total Retries / Dropped</th>
+                            </tr>
+                        </thead>
+                        <tbody id="bm-compare-body">
+                            <tr class="bm-empty-row"><td colspan="7">Waiting for benchmark runs...</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+
+            <div>
+                <div class="bm-subhead">Recorded Benchmark Runs</div>
+                <div class="table-scroll bm-table-scroll">
+                    <table id="table-bm-runs">
+                        <thead>
+                            <tr>
+                                <th>Run #</th>
+                                <th>Transport</th>
+                                <th>Parts</th>
+                                <th>Cycle / Inspect (ms)</th>
+                                <th>Avg Lat (ms)</th>
+                                <th>Max Lat (ms)</th>
+                                <th>Jitter (ms)</th>
+                                <th>Throughput (pps)</th>
+                                <th>Retries / Dropped</th>
+                            </tr>
+                        </thead>
+                        <tbody id="bm-table-body">
+                            <tr class="bm-empty-row"><td colspan="9">No benchmark runs recorded yet.</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    </section>
+
     <!-- Primary Telemetry KPI Strip -->
     <section class="kpi-grid">
         <div class="hmi-card">
@@ -240,6 +329,7 @@
                     <button id="btn-mode-prod" class="btn-mode">Production</button>
                     <button id="btn-mode-bench" class="btn-mode" title="Benchmarking mode">Benchmark</button>
                 </div>
+                <button id="btn-toggle-bench-panel" class="btn-full btn-outline" style="margin-top: 8px;">Toggle Benchmark Panel</button>
                 <button id="btn-fetch-report" class="btn-full btn-outline" style="margin-top: 8px;">Fetch Latest Report</button>
             </div>
         </aside>

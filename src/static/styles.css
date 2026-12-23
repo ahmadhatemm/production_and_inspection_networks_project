@@ -723,3 +723,121 @@ table th {
     border: 1px solid var(--border-subtle);
     line-height: 1.5;
 }
+
+/* Milestone 2: Benchmark Results Panel */
+.benchmark-drawer {
+    background: var(--bg-panel);
+    border: 1px solid var(--cyan);
+    box-shadow: 0 0 16px var(--cyan-glow);
+    border-radius: 8px;
+    padding: 16px;
+    margin-bottom: 16px;
+}
+
+.benchmark-drawer .report-top h2 {
+    color: var(--cyan);
+}
+
+.bm-header-actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.bm-metrics-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+    gap: 10px;
+    margin-bottom: 14px;
+}
+
+.bm-metric-card {
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    border-radius: 6px;
+    padding: 10px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.bm-label {
+    font-size: 10.5px;
+    font-weight: 700;
+    color: var(--text-muted);
+    text-transform: uppercase;
+    letter-spacing: 0.45px;
+}
+
+.bm-value {
+    font-size: 18px;
+    font-weight: 700;
+    color: var(--cyan);
+}
+
+.bm-value-green { color: var(--green); }
+.bm-value-amber { color: var(--amber); }
+
+.bm-delta-bar {
+    background: rgba(56, 189, 248, 0.1);
+    border: 1px solid rgba(56, 189, 248, 0.35);
+    border-radius: 6px;
+    padding: 8px 12px;
+    margin-bottom: 12px;
+    font-size: 12px;
+    color: #e0f2fe;
+}
+
+.bm-tables-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+.bm-subhead {
+    font-size: 11px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+    color: var(--text-muted);
+    margin-bottom: 6px;
+}
+
+.bm-table-scroll {
+    max-height: 210px;
+}
+
+.bm-empty-row td {
+    text-align: center;
+    color: var(--text-dim);
+    font-style: italic;
+    padding: 14px 10px;
+}
+
+.transport-tag {
+    display: inline-block;
+    padding: 2px 7px;
+    border-radius: 4px;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.3px;
+}
+
+.transport-http {
+    background: rgba(56, 189, 248, 0.16);
+    color: var(--cyan);
+    border: 1px solid rgba(56, 189, 248, 0.35);
+}
+
+.transport-mqtt {
+    background: rgba(168, 85, 247, 0.2);
+    color: #d8b4fe;
+    border: 1px solid rgba(168, 85, 247, 0.4);
+}
+
+.transport-other {
+    background: var(--bg-surface);
+    color: var(--text-main);
+    border: 1px solid var(--border-bright);
+}

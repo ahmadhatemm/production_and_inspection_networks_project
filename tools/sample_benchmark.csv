@@ -1,0 +1,5 @@
+run,transport,target_parts,cycle_time_ms,inspect_time_ms,avg_latency_ms,max_latency_ms,jitter_ms,throughput_pps,retries,dropped,timestamp_iso
+1,HTTP/WS,50,200,150,28.40,54.20,6.80,4.85,1,0,2026-12-23T13:00:00.000Z
+2,HTTP/WS,50,200,150,26.90,49.80,5.90,4.92,0,0,2026-12-23T13:02:00.000Z
+3,MQTT,50,200,150,18.20,35.40,3.70,5.08,0,0,2026-12-23T13:04:00.000Z
+4,MQTT,50,200,150,17.60,33.10,3.40,5.12,0,0,2026-12-23T13:06:00.000Z
