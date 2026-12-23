@@ -15,3 +15,6 @@ gateway/logs/
 # IDE files
 .vscode/
 .idea/
+
+# Miscellaneous
+*.pdf
