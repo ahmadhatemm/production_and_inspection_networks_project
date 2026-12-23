@@ -7,15 +7,9 @@
  * Values marked "EDIT" must be set for your own network before you build. */
 
 /* ---- Network (EDIT) ----------------------------------------------------- */
-#ifndef WIFI_SSID
-#define WIFI_SSID        "SET_WIFI_SSID"
-#endif
-#ifndef WIFI_PASSWORD
-#define WIFI_PASSWORD    "SET_WIFI_PASSWORD"
-#endif
-#ifndef GATEWAY_IP
-#define GATEWAY_IP       "192.168.1.10"
-#endif
+#define WIFI_SSID        "WE_18D593"     /* the gateway's hotspot name                    */
+#define WIFI_PASSWORD    "828f25b3"     /* its password; "" for an open network          */
+#define GATEWAY_IP       "192.168.100.12"   /* the gateway's fixed address on that network   */
 #define GATEWAY_PORT     5000            /* contract: gateway listens on TCP port 5000    */
 
 /* ---- Identity (contract: HELLO) ----------------------------------------- */
