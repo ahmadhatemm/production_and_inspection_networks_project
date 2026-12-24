@@ -23,8 +23,8 @@ gateway/logs/
 .vscode/
 .idea/
 
-# Miscellaneous 
-*.pdf 
+# Miscellaneous
+*.pdf
 
 # Files saved by the Claude app
 Claude outputs/
