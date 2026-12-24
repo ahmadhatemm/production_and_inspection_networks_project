@@ -1,457 +1,139 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Line 01 — Production &amp; Inspection HMI</title>
-    <link rel="stylesheet" href="styles.css">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Line 01</title>
+<link rel="stylesheet" href="styles.css">
 </head>
-<body>
-    <!-- Top Header & Gateway Connection Bar -->
-    <header class="hmi-header">
-        <div class="brand-block">
-            <div class="brand-title-row">
-                <span class="led-indicator led-cyan"></span>
-                <h1>Line 01 — Production &amp; Inspection Control</h1>
-            </div>
-            <span class="brand-sub">Automated Batch Assembly &amp; Quality Verification Station</span>
-        </div>
+<body data-state="offline">
+<div class="haze haze-left" aria-hidden="true"></div>
+<div class="haze haze-right" aria-hidden="true"></div>
 
-        <div class="header-controls">
-            <div class="gateway-conn-box" title="Configure Gateway IP and HTTP/WS Port">
-                <span class="conn-label">GATEWAY</span>
-                <input type="text" id="input-gw-host" placeholder="192.168.1.1" aria-label="Gateway Host">
-                <span class="conn-sep">:</span>
-                <input type="number" id="input-gw-port" value="8081" min="1" max="65535" aria-label="Gateway Port">
-                <button id="btn-connect" class="btn-outline">Connect</button>
-            </div>
+<header>
+  <h1>Line 01</h1>
+  <nav aria-label="Pages">
+    <button type="button" data-page="production" aria-current="page">Production</button>
+    <button type="button" data-page="benchmark">Benchmark</button>
+    <button type="button" data-page="log">Log</button>
+  </nav>
+  <p id="link-text">Connecting</p>
+</header>
 
-            <div class="telemetry-pills">
-                <span id="mode-badge" class="status-pill pill-info">MODE: PRODUCTION</span>
-                <span id="heartbeat-badge" class="status-pill pill-idle">TELEMETRY: WAITING</span>
-                <span id="ws-status-badge" class="status-pill pill-idle">WS: CONNECTING</span>
-            </div>
-        </div>
-    </header>
-
-    <!-- Watchdog Stale Telemetry Alert Banner -->
-    <div id="watchdog-banner" class="alert-strip alert-warn hidden">
-        <div class="alert-content">
-            <span class="led-indicator led-amber"></span>
-            <strong>Telemetry Watchdog Timeout:</strong>
-            <span id="watchdog-text">No telemetry received from Gateway for &gt; 3000 ms. Controls locked.</span>
-        </div>
+<!-- ===================== Production ===================== -->
+<main id="page-production">
+  <section class="title-row">
+    <div aria-live="polite">
+      <h2 id="headline">Connecting</h2>
+      <p id="detail">Looking for the gateway</p>
     </div>
-
-    <!-- Gateway Fault Diagnostic Banner -->
-    <div id="fault-banner" class="alert-strip alert-crit hidden">
-        <div class="alert-content">
-            <span class="led-indicator led-red"></span>
-            <strong>System Fault [<span id="fault-code">UNKNOWN</span>]</strong>
-            <span>Source: <code id="fault-device">-</code> — <span id="fault-message">-</span></span>
-        </div>
-        <button id="btn-banner-clear-fault" class="btn-fault-reset">Clear Fault</button>
+    <div class="buttons">
+      <button type="button" id="btn-main" class="solid" disabled>Start</button>
+      <button type="button" id="btn-stop" disabled>Stop</button>
     </div>
+  </section>
 
-    <!-- Batch Completion Report Card -->
-    <section id="report-panel" class="report-drawer hidden">
-        <div class="report-top">
-            <div>
-                <h2>Batch Completion Report</h2>
-                <span id="report-subtitle" class="brand-sub">Final production &amp; inspection summary</span>
-            </div>
-            <div class="report-btns">
-                <button id="btn-export-csv" class="btn-outline">Export CSV</button>
-                <button id="btn-close-report" class="btn-outline">Dismiss</button>
-            </div>
-        </div>
-        <div class="report-metrics">
-            <div class="metric-cell"><span>Target</span><strong id="rep-target" class="mono">0</strong></div>
-            <div class="metric-cell"><span>Produced</span><strong id="rep-produced" class="mono">0</strong></div>
-            <div class="metric-cell"><span>Inspected</span><strong id="rep-inspected" class="mono">0</strong></div>
-            <div class="metric-cell metric-pass"><span>Accepted (PASS)</span><strong id="rep-accepted" class="mono">0</strong></div>
-            <div class="metric-cell metric-fail"><span>Rejected (FAIL)</span><strong id="rep-rejected" class="mono">0</strong></div>
-            <div class="metric-cell"><span>Pass Yield</span><strong id="rep-yield" class="mono">0.0%</strong></div>
-            <div class="metric-cell"><span>Duration</span><strong id="rep-duration" class="mono">0 ms</strong></div>
-        </div>
-    </section>
+  <section class="scroll" aria-label="The production line">
+    <div id="line">
+      <div class="belt" aria-hidden="true"></div>
+      <div class="chute" aria-hidden="true"></div>
+      <div id="parts" aria-hidden="true"></div>
+      <div id="station-a">
+        <p><strong>ESP32 A</strong><br>makes the parts</p>
+        <p id="a-note">Not connected</p>
+      </div>
+      <div class="arch" aria-hidden="true"></div>
+      <div id="beam" aria-hidden="true"></div>
+      <p id="b-note"><strong>ESP32 B</strong> <span>is not connected</span></p>
+      <p id="accepted"><span class="big">0</span>accepted</p>
+      <p id="rejected"><span class="big">0</span>rejected</p>
+      <p id="queue-note"></p>
+    </div>
+  </section>
 
-    <!-- Milestone 2: Benchmark Results Panel -->
-    <section id="benchmark-panel" class="benchmark-drawer hidden">
-        <div class="report-top">
-            <div>
-                <h2>Benchmark Results</h2>
-                <span id="bm-subtitle" class="brand-sub">Transport performance &amp; HTTP/WS vs. MQTT comparison</span>
-            </div>
-            <div class="bm-header-actions">
-                <span id="bm-transport-badge" class="status-pill pill-info">TRANSPORT: --</span>
-                <button id="btn-export-bm-csv" class="btn-outline" disabled>Export Benchmark CSV</button>
-                <button id="btn-clear-bm" class="btn-outline">Clear</button>
-                <button id="btn-close-bm" class="btn-outline">Hide</button>
-            </div>
-        </div>
+  <section class="sheet">
+    <div class="waits">
+      <div class="sheet-title"><h3>Time from made to inspected</h3><p id="longest"></p></div>
+      <div id="bars"></div>
+    </div>
+    <form id="batch-form" novalidate>
+      <h3>Next batch</h3>
+      <p class="sentence">
+        Make <input id="in-parts" type="number" min="1" max="10000" value="20" aria-label="Number of parts"> parts,
+        one every <input id="in-cycle" type="number" min="10" max="60000" value="1000" aria-label="Cycle time in milliseconds"> ms,
+        and inspect each for <input id="in-inspect" type="number" min="10" max="60000" value="500" aria-label="Inspection time in milliseconds"> ms.
+        Reject when the part number plus <input id="in-k" type="number" min="0" value="2" aria-label="K"> divides by <input id="in-n" type="number" min="1" value="5" aria-label="N">.
+      </p>
+      <button type="button" id="btn-rule" class="text" disabled>Send only the rule</button>
+      <p id="form-error" role="alert"></p>
+    </form>
+  </section>
+  <p id="last-command">No command sent yet.</p>
+</main>
 
-        <div class="bm-metrics-grid">
-            <div class="bm-metric-card">
-                <span class="bm-label">Avg Latency</span>
-                <strong id="bm-avg-latency" class="bm-value mono">-- ms</strong>
-            </div>
-            <div class="bm-metric-card">
-                <span class="bm-label">Max / P95 Latency</span>
-                <strong id="bm-max-latency" class="bm-value mono">-- ms</strong>
-            </div>
-            <div class="bm-metric-card">
-                <span class="bm-label">Jitter</span>
-                <strong id="bm-jitter" class="bm-value mono">-- ms</strong>
-            </div>
-            <div class="bm-metric-card">
-                <span class="bm-label">Throughput</span>
-                <strong id="bm-throughput" class="bm-value bm-value-green mono">-- pps</strong>
-            </div>
-            <div class="bm-metric-card">
-                <span class="bm-label">Retries / Dropped</span>
-                <strong id="bm-retries" class="bm-value bm-value-amber mono">0 / 0</strong>
-            </div>
-        </div>
+<!-- ===================== Benchmark ===================== -->
+<main id="page-benchmark" hidden>
+  <section class="title-row">
+    <h2 id="bm-headline"></h2>
+    <p id="bm-detail"></p>
+  </section>
+  <section class="scroll" aria-label="Average round trip for each protocol"><div id="columns"></div></section>
+  <section class="sheet">
+    <form id="bm-form">
+      <label>Protocol
+        <select id="bm-transport">
+          <option value="all">All six</option><option value="serial">USB serial</option><option value="tcp">TCP</option>
+          <option value="udp">UDP</option><option value="mqtt_qos0">MQTT QoS 0</option><option value="mqtt_qos1">MQTT QoS 1</option>
+          <option value="modbus">Modbus TCP</option>
+        </select></label>
+      <label>Fault to add
+        <select id="bm-fault">
+          <option value="none">None</option><option value="omit">Leave messages out</option><option value="duplicate">Send twice</option>
+          <option value="corrupt">Damage messages</option><option value="disconnect">Disconnect for 2 s</option>
+        </select></label>
+      <label class="short">Messages <input id="bm-count" type="number" min="1" value="20"></label>
+      <label class="short">Repeats <input id="bm-reps" type="number" min="1" value="1"></label>
+      <button type="submit" id="btn-bm" class="solid" disabled>Start</button>
+    </form>
+    <p id="bm-status"></p>
+  </section>
+  <section id="bm-runs" class="sheet" hidden>
+    <div class="sheet-title"><h3>Runs in this session</h3><button type="button" id="btn-bm-csv" class="text">Download CSV</button></div>
+    <div class="scroll"><table>
+      <thead><tr><th>Run</th><th>Protocol</th><th>Payload</th><th>Rate asked</th><th>Fault</th><th>Average</th><th>Slowest</th><th>Jitter</th><th>Answered</th><th>Dropped</th><th>Recovery</th></tr></thead>
+      <tbody id="bm-rows"></tbody>
+    </table></div>
+  </section>
+</main>
 
-        <div id="bm-delta-bar" class="bm-delta-bar hidden"></div>
+<!-- ===================== Log ===================== -->
+<main id="page-log" hidden>
+  <section class="sheet">
+    <form id="link-form">
+      <label>Connect with
+        <select id="link"><option value="http">HTTP and WebSocket</option><option value="mqtt">MQTT, with a password</option></select></label>
+      <label>Password of the user operator <input id="password" type="password" autocomplete="off"></label>
+      <label>Gateway address <input id="host" type="text"></label>
+      <label class="short">Port <input id="port" type="number"></label>
+      <button type="submit" class="solid">Connect</button>
+    </form>
+    <p id="devices"></p>
+  </section>
+  <section class="sheet">
+    <h3>Commands</h3>
+    <div class="scroll"><table>
+      <thead><tr><th>Command</th><th>ID</th><th>Delivered</th><th>Accepted</th><th>Completed</th><th>Note</th></tr></thead>
+      <tbody id="commands"></tbody>
+    </table></div>
+  </section>
+  <section class="sheet">
+    <div class="sheet-title"><h3>Events</h3><button type="button" id="btn-parts-csv" class="text">Download parts as CSV</button></div>
+    <ol id="events"></ol>
+  </section>
+</main>
 
-        <div class="bm-tables-stack">
-            <div>
-                <div class="bm-subhead">Side-by-Side Transport Comparison (Mean Across Runs)</div>
-                <div class="table-scroll bm-table-scroll">
-                    <table id="table-bm-compare">
-                        <thead>
-                            <tr>
-                                <th>Transport</th>
-                                <th>Runs</th>
-                                <th>Mean Avg Lat (ms)</th>
-                                <th>Mean Max Lat (ms)</th>
-                                <th>Mean Jitter (ms)</th>
-                                <th>Mean Throughput (pps)</th>
-                                <th>Total Retries / Dropped</th>
-                            </tr>
-                        </thead>
-                        <tbody id="bm-compare-body">
-                            <tr class="bm-empty-row"><td colspan="7">Waiting for benchmark runs...</td></tr>
-                        </tbody>
-                    </table>
-                </div>
-            </div>
-
-            <div>
-                <div class="bm-subhead">Recorded Benchmark Runs</div>
-                <div class="table-scroll bm-table-scroll">
-                    <table id="table-bm-runs">
-                        <thead>
-                            <tr>
-                                <th>Run #</th>
-                                <th>Transport</th>
-                                <th>Records</th>
-                                <th>Payload @ Rate (Fault)</th>
-                                <th>Avg Lat (ms)</th>
-                                <th>Max Lat (ms)</th>
-                                <th>Jitter (ms)</th>
-                                <th>Throughput (pps)</th>
-                                <th>Retries / Dropped</th>
-                            </tr>
-                        </thead>
-                        <tbody id="bm-table-body">
-                            <tr class="bm-empty-row"><td colspan="9">No benchmark runs recorded yet.</td></tr>
-                        </tbody>
-                    </table>
-                </div>
-            </div>
-        </div>
-    </section>
-
-    <!-- Primary Telemetry KPI Strip -->
-    <section class="kpi-grid">
-        <div class="hmi-card">
-            <div class="card-label">System State</div>
-            <div class="state-display-row">
-                <span id="state-led" class="led-indicator led-gray"></span>
-                <div id="gateway-state" class="state-badge state-idle">IDLE</div>
-            </div>
-            <div id="state-hint" class="card-foot">Ready for configuration or batch start</div>
-        </div>
-
-        <div class="hmi-card">
-            <div class="card-label">Batch Progress</div>
-            <div class="kpi-value mono">
-                <span id="count-inspected">0</span>
-                <span id="count-target" class="kpi-unit">/ 0 inspected</span>
-            </div>
-            <div class="card-foot">
-                Produced: <strong id="count-produced" class="mono">0</strong> • Queued: <strong id="count-queued" class="mono">0</strong>
-            </div>
-            <div class="meter-track">
-                <div id="batch-bar" class="meter-fill fill-green"></div>
-            </div>
-        </div>
-
-        <div class="hmi-card">
-            <div class="card-label">Inspection Quality</div>
-            <div class="kpi-value mono">
-                <span id="count-accepted" class="txt-pass">0</span> <span class="kpi-unit">PASS</span>
-                <span class="kpi-divider">/</span>
-                <span id="count-rejected" class="txt-fail">0</span> <span class="kpi-unit">FAIL</span>
-            </div>
-            <div class="card-foot">
-                Active Rule: <code id="active-rule-label">(part_id + 2) mod 5 == 0</code>
-            </div>
-        </div>
-
-        <div class="hmi-card">
-            <div class="card-label">
-                Inspection Queue
-                <span id="queue-blocked" class="blocked-tag">FULL — BLOCKING PROD</span>
-            </div>
-            <div class="queue-readout mono">
-                <span id="queue-depth">0 / 5</span>
-                <span id="queue-cap-label" class="kpi-unit">Cap: 5</span>
-            </div>
-            <div class="meter-track">
-                <div id="queue-bar" class="meter-fill fill-cyan"></div>
-            </div>
-            <div class="card-foot">Backpressure blocks production when full</div>
-        </div>
-    </section>
-
-    <!-- Connected Stations Strip -->
-    <section class="node-strip">
-        <div class="node-card">
-            <div class="node-header">
-                <div class="node-title">
-                    <span id="esp-a-led" class="led-indicator led-red"></span>
-                    <strong>Station A — Production Controller</strong>
-                </div>
-                <span id="esp-a-status" class="node-badge badge-offline">DISCONNECTED</span>
-            </div>
-            <div class="node-specs">
-                <span>USB Serial 115200 8N1 (SLIP / ATR)</span>
-                <span class="mono">Heartbeat Age: <strong id="esp-a-hb">-- ms</strong> / 3000 ms</span>
-            </div>
-            <div class="hb-meter"><div id="esp-a-hb-bar" class="hb-bar"></div></div>
-        </div>
-
-        <div class="node-card">
-            <div class="node-header">
-                <div class="node-title">
-                    <span id="esp-b-led" class="led-indicator led-red"></span>
-                    <strong>Station B — Inspection Controller</strong>
-                </div>
-                <span id="esp-b-status" class="node-badge badge-offline">DISCONNECTED</span>
-            </div>
-            <div class="node-specs">
-                <span>Wi-Fi TCP :5000 (Length-Prefixed JSON)</span>
-                <span class="mono">Heartbeat Age: <strong id="esp-b-hb">-- ms</strong> / 3000 ms</span>
-            </div>
-            <div class="hb-meter"><div id="esp-b-hb-bar" class="hb-bar"></div></div>
-        </div>
-    </section>
-
-    <!-- Main Operator Console & Live Telemetry Workspace -->
-    <main class="workspace-grid">
-        <!-- Left Command & Configuration Panels -->
-        <aside class="control-column">
-            <!-- Panel 1: Batch & State Execution -->
-            <div class="panel">
-                <div class="panel-head">
-                    <h2>Batch Control &amp; Timing</h2>
-                </div>
-                <div id="validation-msg" class="validation-box hidden"></div>
-
-                <div class="field-group">
-                    <label for="input-target-parts">Target Parts (1 – 10,000)</label>
-                    <input type="number" id="input-target-parts" class="mono" value="20" min="1" max="10000">
-                </div>
-                <div class="field-row-2">
-                    <div class="field-group">
-                        <label for="input-cycle-time">Cycle Time (ms)</label>
-                        <input type="number" id="input-cycle-time" class="mono" value="1000" min="10" max="60000">
-                    </div>
-                    <div class="field-group">
-                        <label for="input-inspect-time">Inspect Time (ms)</label>
-                        <input type="number" id="input-inspect-time" class="mono" value="500" min="10" max="60000">
-                    </div>
-                </div>
-
-                <div class="confirmed-strip mono">
-                    <span>Confirmed Gateway Timings:</span>
-                    <strong id="confirmed-timings">Cycle: -- ms | Inspect: -- ms</strong>
-                </div>
-
-                <div class="action-grid">
-                    <button id="btn-start" class="btn-start">Start Batch</button>
-                    <button id="btn-stop" class="btn-stop">Stop</button>
-                    <button id="btn-pause" class="btn-pause">Pause</button>
-                    <button id="btn-resume" class="btn-resume">Resume</button>
-                </div>
-                <button id="btn-clear-fault" class="btn-full btn-fault">Clear Fault</button>
-            </div>
-
-            <!-- Panel 2: Inspection Rule Parameters -->
-            <div class="panel">
-                <div class="panel-head">
-                    <h2>Inspection Rule Parameters</h2>
-                </div>
-                <p class="panel-desc">
-                    Reject part (<span class="txt-fail">FAIL</span>) when
-                    <code>(part_id + K) mod N == 0</code>
-                </p>
-
-                <div class="field-row-2">
-                    <div class="field-group">
-                        <label for="input-rule-n">Modulus N (&ge; 1)</label>
-                        <input type="number" id="input-rule-n" class="mono" value="5" min="1">
-                    </div>
-                    <div class="field-group">
-                        <label for="input-rule-k">Offset K (&ge; 0)</label>
-                        <input type="number" id="input-rule-k" class="mono" value="2" min="0">
-                    </div>
-                </div>
-
-                <div class="rule-sim-box">
-                    <span class="sim-title">Rule Preview (Parts 1–8):</span>
-                    <div id="rule-preview-chips" class="chip-wrap mono"></div>
-                </div>
-
-                <button id="btn-set-config" class="btn-full btn-accent">Apply Rule Parameters</button>
-            </div>
-
-            <!-- Panel 3: Operating Mode & Reports -->
-            <div class="panel">
-                <div class="panel-head">
-                    <h2>Operating Mode &amp; Reports</h2>
-                </div>
-                <div class="action-grid">
-                    <button id="btn-mode-prod" class="btn-mode">Production</button>
-                    <button id="btn-mode-bench" class="btn-mode" title="Benchmarking mode">Benchmark</button>
-                </div>
-                <!-- Start a benchmark (benchmark mode only) -->
-                <div class="field-row-2" style="margin-top: 8px;">
-                    <div class="field-group">
-                        <label for="input-bm-transport">Protocol</label>
-                        <select id="input-bm-transport" class="mono">
-                            <option value="all">All six</option>
-                            <option value="serial">USB serial</option>
-                            <option value="tcp">TCP</option>
-                            <option value="udp">UDP</option>
-                            <option value="mqtt_qos0">MQTT QoS 0</option>
-                            <option value="mqtt_qos1">MQTT QoS 1</option>
-                            <option value="modbus">Modbus TCP</option>
-                        </select>
-                    </div>
-                    <div class="field-group">
-                        <label for="input-bm-fault">Fault Test</label>
-                        <select id="input-bm-fault" class="mono">
-                            <option value="none">None (normal)</option>
-                            <option value="omit">Omit</option>
-                            <option value="duplicate">Duplicate</option>
-                            <option value="corrupt">Corrupt</option>
-                            <option value="disconnect">Disconnect</option>
-                        </select>
-                    </div>
-                </div>
-                <div class="field-row-2">
-                    <div class="field-group">
-                        <label for="input-bm-count">Records per Run</label>
-                        <input type="number" id="input-bm-count" class="mono" value="500" min="2" max="10000">
-                    </div>
-                    <div class="field-group">
-                        <label for="input-bm-repetitions">Repetitions</label>
-                        <input type="number" id="input-bm-repetitions" class="mono" value="3" min="1" max="10">
-                    </div>
-                </div>
-                <div class="action-grid">
-                    <button id="btn-bm-start" class="btn-start">Start Benchmark</button>
-                    <button id="btn-bm-stop" class="btn-stop">Stop Benchmark</button>
-                </div>
-
-                <!-- How this dashboard talks to the gateway -->
-                <div class="field-row-2" style="margin-top: 8px;">
-                    <div class="field-group">
-                        <label for="input-link">Operator Link</label>
-                        <select id="input-link" class="mono">
-                            <option value="http">HTTP / WebSocket</option>
-                            <option value="mqtt">MQTT</option>
-                        </select>
-                    </div>
-                    <div class="field-group">
-                        <label for="input-mqtt-password">MQTT Password</label>
-                        <input type="password" id="input-mqtt-password" class="mono" placeholder="user: operator">
-                    </div>
-                </div>
-                <button id="btn-toggle-bench-panel" class="btn-full btn-outline" style="margin-top: 8px;">Toggle Benchmark Panel</button>
-                <button id="btn-fetch-report" class="btn-full btn-outline" style="margin-top: 8px;">Fetch Latest Report</button>
-            </div>
-        </aside>
-
-        <!-- Right Telemetry Tables & Console -->
-        <section class="telemetry-column">
-            <!-- Table 1: 3-Stage Command Lifecycle -->
-            <div class="panel">
-                <div class="panel-head">
-                    <h2>Command Lifecycle Tracking</h2>
-                    <button id="btn-clear-cmds" class="btn-xs">Clear</button>
-                </div>
-                <p class="panel-desc">
-                    Tracks each <code>cmd_id</code> separately across <strong>Delivered</strong>, <strong>Accepted</strong>, and <strong>Completed</strong> stages.
-                </p>
-                <div class="table-scroll">
-                    <table id="table-cmds">
-                        <thead>
-                            <tr>
-                                <th>CMD ID</th>
-                                <th>Command</th>
-                                <th>1. Delivered</th>
-                                <th>2. Accepted</th>
-                                <th>3. Completed</th>
-                                <th>Details</th>
-                            </tr>
-                        </thead>
-                        <tbody></tbody>
-                    </table>
-                </div>
-            </div>
-
-            <!-- Table 2: Part & Inspection Pipeline -->
-            <div class="panel">
-                <div class="panel-head">
-                    <h2>Part &amp; Inspection Pipeline</h2>
-                    <button id="btn-clear-parts" class="btn-xs">Clear</button>
-                </div>
-                <div class="table-scroll" style="max-height: 235px;">
-                    <table id="table-parts">
-                        <thead>
-                            <tr>
-                                <th>Part ID</th>
-                                <th>Job ID</th>
-                                <th>Stage</th>
-                                <th>Verdict</th>
-                                <th>Timestamp</th>
-                            </tr>
-                        </thead>
-                        <tbody></tbody>
-                    </table>
-                </div>
-            </div>
-
-            <!-- Console Log -->
-            <div class="panel">
-                <div class="panel-head">
-                    <h2>Event &amp; Protocol Log</h2>
-                    <button id="btn-clear-log" class="btn-xs">Clear</button>
-                </div>
-                <div id="log-box" class="scada-console mono"></div>
-            </div>
-        </section>
-    </main>
-
-    <!-- Communication Client & HMI Controller -->
-    <script src="mqtt.min.js"></script>
-    <script src="operator_client.js"></script>
-    <script src="app.js"></script>
+<script src="mqtt.min.js"></script>
+<script src="operator_client.js"></script>
+<script src="app.js"></script>
 </body>
-</html>
+</html>

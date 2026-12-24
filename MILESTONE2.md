@@ -74,7 +74,9 @@ Git ignores the files with passwords (`secrets.h`, `passwd`, `gateway_password.t
 
 Double-click **`start.bat`**. It starts the broker, the gateway and the dashboard (`http://localhost:8081`). If ESP32 A is not on COM10, change the port at the top of the file.
 
-In the dashboard press **Benchmark**, choose the protocol, fault, records and repetitions, then **Start Benchmark**. Press **Production** before starting a batch again.
+On the dashboard's **Benchmark** page choose the protocol, fault, messages and repeats, then press **Start**. ESP32 A cannot make parts until the benchmark has finished. **Start** on the Production page switches back to production mode by itself.
+
+**`demo.bat`** does the same as `start.bat` with two simulated boards, to work on the dashboard without hardware. Its times are not measurements.
 
 **`check.bat`** tests both boards and all six protocols in about a minute. Close the gateway window first.
 

@@ -72,7 +72,10 @@ def udp(port: int) -> None:
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
         s.bind(("0.0.0.0", port))
         while True:
-            record, sender = s.recvfrom(2048)
+            try:
+                record, sender = s.recvfrom(2048)
+            except ConnectionResetError:            # Windows: the gateway closed its socket before an echo arrived
+                continue
             if echo(record):
                 s.sendto(record, sender)
 
