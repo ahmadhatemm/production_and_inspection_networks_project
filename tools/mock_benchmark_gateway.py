@@ -182,6 +182,8 @@ class MockBenchmarkGateway:
                         int(body.get("inspect_time_ms", 150)),
                     )
                 )
+            elif name == "benchmark/start":        # the dashboard's Start Benchmark button: one simulated run
+                asyncio.create_task(self.simulate_run(cmd_id, 20, 200, 150))
             elif name == "batch/stop":
                 self.state = "idle"
                 self.broadcast({"v": 1, "type": "cmd_event", "cmd_id": cmd_id, "cmd": name, "stage": "completed", "ts": self.now_ms()})
