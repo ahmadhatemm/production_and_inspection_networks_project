@@ -2,7 +2,7 @@
 rem Starts the whole project: MQTT broker, gateway and dashboard. Close both windows to stop it.
 
 rem ESP32 A's port (Device Manager, Ports). Change it here if it is different on your PC.
-set COM_PORT=COM11
+set COM_PORT=COM10
 
 cd /d "%~dp0gateway"
 set /p MQTT_PASSWORD=<mosquitto\gateway_password.txt

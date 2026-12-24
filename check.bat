@@ -1,7 +1,7 @@
 @echo off
 rem Tests both boards. Close the gateway window first, because only one program can use the COM port.
 
-set COM_PORT=COM11
+set COM_PORT=COM10
 
 cd /d "%~dp0gateway"
 set /p MQTT_PASSWORD=<mosquitto\gateway_password.txt
