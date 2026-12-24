@@ -49,7 +49,7 @@ async def cors_middleware(request: web.Request, handler):
 
 
 def build_app(gw: "Gateway", ui_dir: Optional[str] = None) -> web.Application:
-    app = web.Application(middlewares=[cors_middleware])
+    app = web.Application(middlewares=[cors_middleware], client_max_size=4 * 1024 * 1024)
 
     def reply(status: int, body: dict) -> web.Response:
         return web.Response(status=status, text=dumps(body), content_type="application/json")
