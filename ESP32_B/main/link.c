@@ -1,274 +1,129 @@
-#include <errno.h>
-#include <stdio.h>
-#include <string.h>
-
-#ifdef ESP_PLATFORM
-/* ESP32: lwIP sockets. Its own function names are used for select, ioctl and close,
- * because ESP-IDF routes the plain names through its file system layer. */
-#include "lwip/sockets.h"
-#define NET_SELECT  lwip_select
-#define NET_IOCTL   lwip_ioctl
-#define NET_CLOSE   lwip_close
-#define NET_NOSIGNAL 0
-#else
-/* PC: POSIX sockets. */
 #include <arpa/inet.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
-#include <sys/ioctl.h>
+#include <string.h>
 #include <sys/select.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <unistd.h>
-#define NET_SELECT  select
-#define NET_IOCTL   ioctl
-#define NET_CLOSE   close
-#define NET_NOSIGNAL MSG_NOSIGNAL           /* a send to a closed socket must not kill the program */
-#endif
 
 #include "link.h"
 
-static uint32_t time_since(uint32_t now, uint32_t then)
+static const char *s_ip;                        /* the gateway */
+static uint16_t    s_port;
+static int         s_sock = -1;                 /* -1 = not connected */
+static bool        s_broken;                    /* a send failed */
+static uint8_t     s_rx[4 + STATION_MAX_BODY];  /* received bytes that are not a whole message yet */
+static size_t      s_rx_len;
+
+/* The station sends a message: length first, then the JSON text. */
+static void link_tx(const uint8_t *body, size_t len, void *ctx)
 {
-    return (uint32_t)(now - then);
+    uint8_t buf[4 + STATION_MSG_MAX] = {0, 0, (uint8_t)(len >> 8), (uint8_t)len};
+
+    (void)ctx;
+    memcpy(buf + 4, body, len);
+    if (send(s_sock, buf, 4 + len, 0) != (int)(4 + len)) {
+        s_broken = true;                        /* link_step closes the connection */
+    }
 }
 
-static bool would_block(int e)
+/* Returns a connected socket, or -1. Gives up after LINK_CONNECT_TIMEOUT_MS. */
+static int connect_to_gateway(void)
 {
-    return e == EWOULDBLOCK || e == EAGAIN;
-}
+    struct sockaddr_in addr = {.sin_family = AF_INET, .sin_port = htons(s_port)};
+    struct timeval connect_timeout = {.tv_sec = LINK_CONNECT_TIMEOUT_MS / 1000};
+    struct timeval recv_timeout = {.tv_usec = LINK_POLL_MS * 1000};
+    struct timeval send_timeout = {.tv_sec = 1};
+    int yes = 1, error = 0;
+    socklen_t error_len = sizeof(error);
+    fd_set writable;
+    int s = socket(AF_INET, SOCK_STREAM, 0);
 
-static void set_timeval(struct timeval *tv, uint32_t ms)
-{
-    tv->tv_sec = (long)(ms / 1000u);
-    tv->tv_usec = (long)((ms % 1000u) * 1000u);
-}
+    inet_pton(AF_INET, s_ip, &addr.sin_addr);
 
-/* ---- sockets ---------------------------------------------------------- */
-
-/* Opens a non-blocking TCP connection and waits at most timeout_ms for it to complete. */
-static int sock_connect(const char *ip, uint16_t port, uint32_t timeout_ms, int *why)
-{
-    struct sockaddr_in addr;
-    struct timeval tv;
-    fd_set wfds;
-    int on = 1;
-    int err = 0;
-    socklen_t errlen = sizeof(err);
-    int s;
-
-    memset(&addr, 0, sizeof(addr));
-    addr.sin_family = AF_INET;
-    addr.sin_port = htons(port);
-    *why = 0;
-    if (inet_pton(AF_INET, ip, &addr.sin_addr) != 1) {
-        *why = EINVAL;                      /* GATEWAY_IP is not a valid address */
+    /* connect() alone could wait for minutes, so start it without waiting and give it a time limit */
+    fcntl(s, F_SETFL, O_NONBLOCK);
+    connect(s, (struct sockaddr *)&addr, sizeof(addr));
+    FD_ZERO(&writable);
+    FD_SET(s, &writable);
+    if (select(s + 1, NULL, &writable, NULL, &connect_timeout) <= 0) {
+        error = ETIMEDOUT;
+    } else {
+        getsockopt(s, SOL_SOCKET, SO_ERROR, &error, &error_len);
+    }
+    if (error != 0) {
+        net_say("cannot connect to %s:%u (%s), retrying", s_ip, (unsigned)s_port,
+                error == ETIMEDOUT ? "no answer" : strerror(error));
+        close(s);
         return -1;
     }
-
-    s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-    if (s < 0) {
-        *why = errno;
-        return -1;
-    }
-    if (NET_IOCTL(s, FIONBIO, &on) != 0) {
-        *why = errno;
-        NET_CLOSE(s);
-        return -1;
-    }
-
-    if (connect(s, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
-        if (errno != EINPROGRESS) {
-            *why = errno;
-            NET_CLOSE(s);
-            return -1;
-        }
-        FD_ZERO(&wfds);
-        FD_SET(s, &wfds);
-        set_timeval(&tv, timeout_ms);
-        if (NET_SELECT(s + 1, NULL, &wfds, NULL, &tv) <= 0) {      /* timed out or failed */
-            *why = ETIMEDOUT;
-            NET_CLOSE(s);
-            return -1;
-        }
-        if (getsockopt(s, SOL_SOCKET, SO_ERROR, &err, &errlen) != 0) {
-            *why = errno;
-            NET_CLOSE(s);
-            return -1;
-        }
-        if (err != 0) {
-            *why = err;                     /* for example ECONNREFUSED: the PC answered, but nothing listens */
-            NET_CLOSE(s);
-            return -1;
-        }
-    }
-
-    /* Messages are small: send each one at once instead of waiting to fill a packet. */
-    setsockopt(s, IPPROTO_TCP, TCP_NODELAY, &on, sizeof(on));
+    fcntl(s, F_SETFL, 0);                                                   /* normal, waiting mode again */
+    setsockopt(s, IPPROTO_TCP, TCP_NODELAY, &yes, sizeof(yes));             /* send small messages at once */
+    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &recv_timeout, sizeof(recv_timeout));
+    setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &send_timeout, sizeof(send_timeout));
     return s;
 }
 
-/* Sends all len bytes or reports failure. */
-static bool sock_send_all(int s, const uint8_t *data, size_t len)
+/* Passes every whole message in s_rx to the station. False if the connection must be closed. */
+static bool handle_received(station_t *st)
 {
-    while (len > 0) {
-        int n = (int)send(s, data, len, NET_NOSIGNAL);
+    while (s_rx_len >= 4) {
+        size_t len = ((size_t)s_rx[0] << 24) | ((size_t)s_rx[1] << 16) | ((size_t)s_rx[2] << 8) | s_rx[3];
 
-        if (n > 0) {
-            data += n;
-            len -= (size_t)n;
-        } else if (n < 0 && would_block(errno)) {      /* send buffer full: wait until it can take more */
-            struct timeval tv;
-            fd_set wfds;
-
-            FD_ZERO(&wfds);
-            FD_SET(s, &wfds);
-            set_timeval(&tv, 1000);
-            if (NET_SELECT(s + 1, NULL, &wfds, NULL, &tv) <= 0) {
-                return false;
-            }
-        } else {
+        if (len > STATION_MAX_BODY) {
+            net_say("bad message length %u: closing the connection", (unsigned)len);
             return false;
         }
+        if (s_rx_len < 4 + len) {
+            return true;                        /* the rest has not arrived yet */
+        }
+        station_on_message(st, s_rx + 4, len, now_ms());
+        s_rx_len -= 4 + len;
+        memmove(s_rx, s_rx + 4 + len, s_rx_len);
     }
     return true;
 }
 
-/* ---- the station's way out -------------------------------------------- */
-
-static void link_tx(const uint8_t *body, size_t len, void *ctx)
+void link_init(station_t *st, const char *ip, uint16_t port)
 {
-    link_t *l = (link_t *)ctx;
-    size_t n;
-
-    if (l->sock < 0 || l->broken) {
-        return;
-    }
-    n = tcpframe_encode(body, len, l->tx_buf, sizeof(l->tx_buf));
-    if (n == 0 || !sock_send_all(l->sock, l->tx_buf, n)) {
-        l->broken = true;                   /* link_step closes the connection */
-    }
-}
-
-void link_init(link_t *l, station_t *st, const char *ip, uint16_t port, const link_env_t *env)
-{
-    memset(l, 0, sizeof(*l));
-    l->st = st;
-    l->ip = ip;
-    l->port = port;
-    l->env = *env;
-    l->sock = -1;
-    tcpframe_decoder_init(&l->dec, l->rx_body, sizeof(l->rx_body));
+    s_ip = ip;
+    s_port = port;
     st->tx = link_tx;
-    st->ctx = l;
 }
 
-static void close_connection(link_t *l)
+void link_step(station_t *st)
 {
-    if (l->sock >= 0) {
-        NET_CLOSE(l->sock);
-        l->sock = -1;
-    }
-    l->broken = false;
-    tcpframe_decoder_reset(&l->dec);
-    station_on_disconnect(l->st, l->env.now_ms());
-}
+    bool ok = true;
+    int n;
 
-/* Cuts received bytes into messages and hands each to the station.
- * Returns false if the connection has to be closed. */
-static bool feed_bytes(link_t *l, const uint8_t *data, size_t len)
-{
-    while (len > 0) {
-        size_t used;
-        size_t body_len;
-        tcpframe_result_t r = tcpframe_feed(&l->dec, data, len, &used, &body_len);
-
-        data += used;
-        len -= used;
-        if (r == TCPFRAME_ERROR) {
-            station_note_frame_error(l->st);
-            return false;
+    if (s_sock < 0) {
+        if (net_ready()) {
+            s_sock = connect_to_gateway();
         }
-        if (r == TCPFRAME_MESSAGE) {
-            station_on_message(l->st, l->dec.buf, body_len, l->env.now_ms());
-            if (l->broken || station_drop_requested(l->st)) {
-                return false;
-            }
-        }
-    }
-    return true;
-}
-
-void link_step(link_t *l)
-{
-    uint32_t now = l->env.now_ms();
-
-    if (!l->env.net_ready()) {              /* no Wi-Fi: nothing can work, and nothing may stay half-open */
-        if (l->sock >= 0) {
-            close_connection(l);
-        }
-        l->env.sleep_ms(20);
-        return;
-    }
-
-    if (l->sock < 0) {
-        int s;
-        int why;
-
-        if (l->attempted && time_since(now, l->last_attempt_ms) < LINK_RECONNECT_MS) {
-            l->env.sleep_ms(10);
+        if (s_sock < 0) {
+            usleep(LINK_RECONNECT_MS * 1000);
             return;
         }
-        l->attempted = true;
-        l->last_attempt_ms = now;
-        s = sock_connect(l->ip, l->port, LINK_CONNECT_TIMEOUT_MS, &why);
-        if (s < 0 && l->env.note != NULL) {
-            char line[96];
-
-            snprintf(line, sizeof(line), "cannot connect to %s:%u (%s), retrying", l->ip, (unsigned)l->port,
-                     why == ETIMEDOUT ? "no answer" : strerror(why));
-            l->env.note(line);
-        }
-        if (s >= 0) {
-            l->sock = s;
-            l->broken = false;
-            tcpframe_decoder_reset(&l->dec);
-            station_on_connect(l->st, l->env.now_ms());
-        }
-        return;
+        s_broken = false;
+        s_rx_len = 0;
+        station_on_connect(st, now_ms());
     }
 
-    /* connected: wait for data, but never longer than LINK_POLL_MS so the timers keep running */
-    {
-        fd_set rfds;
-        struct timeval tv;
-        int ready;
-
-        FD_ZERO(&rfds);
-        FD_SET(l->sock, &rfds);
-        set_timeval(&tv, LINK_POLL_MS);
-        ready = NET_SELECT(l->sock + 1, &rfds, NULL, NULL, &tv);
-
-        if (ready > 0 && FD_ISSET(l->sock, &rfds)) {
-            int n = (int)recv(l->sock, l->rx_raw, sizeof(l->rx_raw), 0);
-
-            if (n > 0) {
-                if (!feed_bytes(l, l->rx_raw, (size_t)n)) {
-                    close_connection(l);
-                    return;
-                }
-            } else if (n == 0 || !would_block(errno)) {     /* the gateway closed the connection, or an error */
-                close_connection(l);
-                return;
-            }
-        } else if (ready < 0 && errno != EINTR) {
-            close_connection(l);
-            return;
-        }
+    n = (int)recv(s_sock, s_rx + s_rx_len, sizeof(s_rx) - s_rx_len, 0);     /* waits at most LINK_POLL_MS */
+    if (n > 0) {
+        s_rx_len += (size_t)n;
+        ok = handle_received(st);
+    } else if (n == 0 || (errno != EAGAIN && errno != EWOULDBLOCK)) {
+        ok = false;                             /* the gateway closed the connection, or an error */
     }
+    station_tick(st, now_ms());
 
-    station_tick(l->st, l->env.now_ms());
-    if (l->broken || station_drop_requested(l->st)) {
-        close_connection(l);
+    if (!ok || s_broken || st->drop_request || !net_ready()) {
+        close(s_sock);
+        s_sock = -1;
+        station_on_disconnect(st);
     }
-    l->env.idle(l->env.user);
 }

@@ -60,8 +60,7 @@ def modbus(conn) -> None:
         pdu = request[7:]
         if pdu[0] == 0x10:                          # write: registers 0... = request_id, length, record
             request_id, length = struct.unpack(">HH", pdu[6:10])
-            if echo(pdu[10:10 + length]):
-                response = pdu[6:]
+            response = pdu[6:] if echo(pdu[10:10 + length]) else pdu[6:8] + bytes(2)     # length 0 = refused
             reply = pdu[:5]
         else:                                       # read
             size = 2 * struct.unpack(">H", pdu[3:5])[0]

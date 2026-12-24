@@ -147,7 +147,7 @@ void bench_udp_task(void *arg)
  *     1        length         of the record, in bytes
  *     2..70    record
  *   100        done_id        = request_id once THAT request has been processed
- *   101        length
+ *   101        length, or 0 if the record was refused (bad CRC, payload or length)
  *   102..170   record (the echo)
  *
  * A successful write only means the registers were stored. The gateway then reads
@@ -167,12 +167,10 @@ static void modbus_process_request(void)
 {
     size_t len = get16(s_request + 2);
 
-    if (len > BENCH_MAX_RECORD) {
-        return;
-    }
-    len = bench_echo_record(s_request + 4, len, s_response + 4, BENCH_MAX_RECORD);
-    if (len == 0) {
-        return;                                 /* bad record: done_id does not change */
+    if (len <= BENCH_MAX_RECORD) {
+        len = bench_echo_record(s_request + 4, len, s_response + 4, BENCH_MAX_RECORD);
+    } else {
+        len = 0;
     }
     put16(s_response + 2, (uint16_t)len);
     memcpy(s_response, s_request, 2);           /* done_id = request_id, last of all */

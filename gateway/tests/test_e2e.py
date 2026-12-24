@@ -28,7 +28,8 @@ ROOT = os.path.dirname(os.path.dirname(HERE))              # the folder that hol
 A_DIR = os.path.join(ROOT, "ESP32_A")
 B_DIR = os.path.join(ROOT, "ESP32_B")
 BUILD = os.path.join(tempfile.gettempdir(), "gw_e2e_build")
-CFLAGS = ["-std=gnu11", "-Wall", "-Wextra", "-O1", "-g"]
+CJSON = os.path.join(B_DIR, "managed_components", "espressif__cjson", "cJSON")     # downloaded by the first ESP-IDF build
+CFLAGS = ["-std=gnu11", "-Wall", "-Wextra", "-O1", "-g", "-I", CJSON]
 
 
 def build_sims():
@@ -37,16 +38,19 @@ def build_sims():
         raise unittest.SkipTest("gcc not found")
     if not (os.path.isdir(A_DIR) and os.path.isdir(B_DIR)):
         raise unittest.SkipTest("ESP32_A and ESP32_B folders not next to the gateway folder")
+    if not os.path.isdir(CJSON):
+        raise unittest.SkipTest("build ESP32_B once with ESP-IDF first: that downloads cJSON")
     os.makedirs(BUILD, exist_ok=True)
     sim_a, sim_b = os.path.join(BUILD, "sim_a"), os.path.join(BUILD, "sim_b")
     a_src = [os.path.join(A_DIR, "test", "sim_a.c")] + [os.path.join(A_DIR, "main", f) for f in
                                                           ("station.c", "atr.c", "prodmsg.c", "crc16.c", "slip.c")]
     b_src = [os.path.join(B_DIR, "test", "sim_b.c")] + [os.path.join(B_DIR, "main", f) for f in
-                                                          ("link.c", "station.c", "jsonmini.c", "tcpframe.c")]
+                                                          ("link.c", "station.c")] + [
+        os.path.join(CJSON, "cJSON.c")]
     for out, src in ((sim_a, a_src), (sim_b, b_src)):
         newest = max(os.path.getmtime(f) for f in src)
         if not os.path.exists(out) or os.path.getmtime(out) < newest:
-            r = subprocess.run(["gcc", *CFLAGS, "-o", out, *src], capture_output=True, text=True)
+            r = subprocess.run(["gcc", *CFLAGS, "-o", out, *src, "-lm"], capture_output=True, text=True)
             if r.returncode != 0:
                 raise RuntimeError("cannot build the simulators:\n" + r.stderr)
     return sim_a, sim_b

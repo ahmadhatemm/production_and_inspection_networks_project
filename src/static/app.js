@@ -26,6 +26,23 @@ document.addEventListener('DOMContentLoaded', () => {
     const btnCloseReport = document.getElementById('btn-close-report');
     const btnFetchReport = document.getElementById('btn-fetch-report');
 
+    // Milestone 2: Benchmark Results Panel Elements
+    const elBenchmarkPanel = document.getElementById('benchmark-panel');
+    const elBmSubtitle = document.getElementById('bm-subtitle');
+    const elBmTransportBadge = document.getElementById('bm-transport-badge');
+    const elBmAvgLatency = document.getElementById('bm-avg-latency');
+    const elBmMaxLatency = document.getElementById('bm-max-latency');
+    const elBmJitter = document.getElementById('bm-jitter');
+    const elBmThroughput = document.getElementById('bm-throughput');
+    const elBmRetries = document.getElementById('bm-retries');
+    const elBmDeltaBar = document.getElementById('bm-delta-bar');
+    const elBmCompareBody = document.getElementById('bm-compare-body');
+    const elBmTableBody = document.getElementById('bm-table-body');
+    const btnExportBmCsv = document.getElementById('btn-export-bm-csv');
+    const btnClearBm = document.getElementById('btn-clear-bm');
+    const btnCloseBm = document.getElementById('btn-close-bm');
+    const btnToggleBenchPanel = document.getElementById('btn-toggle-bench-panel');
+
     // KPI Cards
     const elStateLed = document.getElementById('state-led');
     const elGatewayState = document.getElementById('gateway-state');
@@ -88,6 +105,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const activeCommandRows = new Map();
     const activePartRows = new Map();
     const partHistory = [];
+    const benchmarkRuns = [];
 
     const STATE_META = {
         idle: { hint: 'Ready for configuration or batch start', led: 'led-gray' },
@@ -265,10 +283,163 @@ document.addEventListener('DOMContentLoaded', () => {
         elReportPanel.classList.remove('hidden');
     }
 
+    // --- Milestone 2: Benchmark Results Panel Helpers ---
+    function getTransportTagClass(transport) {
+        const t = String(transport || '').toUpperCase();
+        if (t.includes('MQTT')) return 'transport-mqtt';
+        if (t.includes('HTTP') || t.includes('WS')) return 'transport-http';
+        return 'transport-other';
+    }
+
+    function createCell(text, className = '') {
+        const td = document.createElement('td');
+        if (className) td.className = className;
+        td.textContent = text;
+        return td;
+    }
+
+    function createTransportCell(transport) {
+        const td = document.createElement('td');
+        const span = document.createElement('span');
+        span.className = `transport-tag ${getTransportTagClass(transport)}`;
+        span.textContent = transport;
+        td.appendChild(span);
+        return td;
+    }
+
+    function renderBenchmarkComparison() {
+        if (!elBmCompareBody) return;
+        elBmCompareBody.innerHTML = '';
+
+        if (benchmarkRuns.length === 0) {
+            elBmCompareBody.innerHTML = '<tr class="bm-empty-row"><td colspan="7">Waiting for benchmark runs...</td></tr>';
+            if (elBmDeltaBar) elBmDeltaBar.classList.add('hidden');
+            return;
+        }
+
+        const groups = new Map();
+        for (const run of benchmarkRuns) {
+            if (!groups.has(run.transport)) {
+                groups.set(run.transport, []);
+            }
+            groups.get(run.transport).push(run);
+        }
+
+        const summaryByTransport = new Map();
+        for (const [transport, runs] of groups.entries()) {
+            const count = runs.length;
+            const meanAvg = runs.reduce((acc, r) => acc + r.avg_latency_ms, 0) / count;
+            const meanMax = runs.reduce((acc, r) => acc + r.max_latency_ms, 0) / count;
+            const meanJitter = runs.reduce((acc, r) => acc + r.jitter_ms, 0) / count;
+            const meanThroughput = runs.reduce((acc, r) => acc + r.throughput_pps, 0) / count;
+            const totalRetries = runs.reduce((acc, r) => acc + r.retries, 0);
+            const totalDropped = runs.reduce((acc, r) => acc + r.dropped, 0);
+
+            summaryByTransport.set(transport, {
+                count,
+                meanAvg,
+                meanMax,
+                meanJitter,
+                meanThroughput,
+                totalRetries,
+                totalDropped
+            });
+
+            const tr = document.createElement('tr');
+            tr.appendChild(createTransportCell(transport));
+            tr.appendChild(createCell(String(count), 'mono'));
+            tr.appendChild(createCell(meanAvg.toFixed(2), 'mono'));
+            tr.appendChild(createCell(meanMax.toFixed(2), 'mono'));
+            tr.appendChild(createCell(meanJitter.toFixed(2), 'mono'));
+            tr.appendChild(createCell(meanThroughput.toFixed(2), 'mono'));
+            tr.appendChild(createCell(`${totalRetries} / ${totalDropped}`, 'mono'));
+            elBmCompareBody.appendChild(tr);
+        }
+
+        // Display quick HTTP/WS vs. MQTT comparison summary when both transports are present
+        if (elBmDeltaBar) {
+            const transports = Array.from(summaryByTransport.keys());
+            const httpKey = transports.find(t => t.includes('HTTP') || t.includes('WS'));
+            const mqttKey = transports.find(t => t.includes('MQTT'));
+            if (httpKey && mqttKey) {
+                const h = summaryByTransport.get(httpKey);
+                const m = summaryByTransport.get(mqttKey);
+                const latDiff = h.meanAvg - m.meanAvg;
+                const latWinner = latDiff > 0 ? mqttKey : httpKey;
+                const tputWinner = m.meanThroughput >= h.meanThroughput ? mqttKey : httpKey;
+                elBmDeltaBar.textContent =
+                    `Comparison (${httpKey} vs ${mqttKey}): Lower mean latency → ${latWinner} ` +
+                    `(${Math.abs(latDiff).toFixed(2)} ms diff) • Higher throughput → ${tputWinner} ` +
+                    `(${Math.max(h.meanThroughput, m.meanThroughput).toFixed(2)} vs ${Math.min(h.meanThroughput, m.meanThroughput).toFixed(2)} pps)`;
+                elBmDeltaBar.classList.remove('hidden');
+            } else {
+                elBmDeltaBar.classList.add('hidden');
+            }
+        }
+    }
+
+    function handleBenchmarkResult(msg) {
+        if (!elBenchmarkPanel || !msg) return;
+        elBenchmarkPanel.classList.remove('hidden');
+
+        const run = {
+            run: benchmarkRuns.length + 1,
+            transport: String(msg.transport || 'UNKNOWN').toUpperCase(),
+            target_parts: Number(msg.count ?? 0),
+            condition: `${msg.payload_bytes} B @ ${msg.requested_rate}/s (${msg.fault})`,
+            avg_latency_ms: Number(msg.avg_latency_ms ?? 0),
+            max_latency_ms: Number(msg.max_latency_ms ?? msg.p95_latency_ms ?? 0),
+            jitter_ms: Number(msg.jitter_ms ?? 0),
+            throughput_pps: Number(msg.throughput_pps ?? 0),
+            retries: Number(msg.retries ?? 0),
+            dropped: Number(msg.dropped ?? 0),
+            ts: msg.ts || Date.now()
+        };
+
+        benchmarkRuns.push(run);
+
+        if (elBmTransportBadge) elBmTransportBadge.textContent = `TRANSPORT: ${run.transport}`;
+        if (elBmAvgLatency) elBmAvgLatency.textContent = `${run.avg_latency_ms.toFixed(2)} ms`;
+        if (elBmMaxLatency) elBmMaxLatency.textContent = `${run.max_latency_ms.toFixed(2)} ms`;
+        if (elBmJitter) elBmJitter.textContent = `${run.jitter_ms.toFixed(2)} ms`;
+        if (elBmThroughput) elBmThroughput.textContent = `${run.throughput_pps.toFixed(2)} pps`;
+        if (elBmRetries) elBmRetries.textContent = `${run.retries} / ${run.dropped}`;
+        if (elBmSubtitle) {
+            elBmSubtitle.textContent = `${benchmarkRuns.length} run${benchmarkRuns.length === 1 ? '' : 's'} recorded • Last update ${new Date(run.ts).toLocaleTimeString()}`;
+        }
+
+        if (elBmTableBody) {
+            const emptyRow = elBmTableBody.querySelector('.bm-empty-row');
+            if (emptyRow) emptyRow.remove();
+
+            const tr = document.createElement('tr');
+            tr.appendChild(createCell(`#${run.run}`, 'mono'));
+            tr.appendChild(createTransportCell(run.transport));
+            tr.appendChild(createCell(String(run.target_parts), 'mono'));
+            tr.appendChild(createCell(run.condition, 'mono'));
+            tr.appendChild(createCell(run.avg_latency_ms.toFixed(2), 'mono'));
+            tr.appendChild(createCell(run.max_latency_ms.toFixed(2), 'mono'));
+            tr.appendChild(createCell(run.jitter_ms.toFixed(2), 'mono'));
+            tr.appendChild(createCell(run.throughput_pps.toFixed(2), 'mono'));
+            tr.appendChild(createCell(`${run.retries} / ${run.dropped}`, 'mono'));
+            elBmTableBody.appendChild(tr);
+        }
+
+        renderBenchmarkComparison();
+        if (btnExportBmCsv) btnExportBmCsv.disabled = false;
+
+        log(
+            `[BENCHMARK #${run.run}] ${run.transport} | avg=${run.avg_latency_ms.toFixed(2)}ms ` +
+            `max=${run.max_latency_ms.toFixed(2)}ms jitter=${run.jitter_ms.toFixed(2)}ms ` +
+            `tput=${run.throughput_pps.toFixed(2)}pps retries=${run.retries} dropped=${run.dropped}`,
+            '#38bdf8'
+        );
+    }
+
     // --- Initialize & Bind OperatorClient ---
     function initClient() {
         if (client) {
-            client.disconnectWebSocket();
+            client.disconnect();
         }
 
         const host = inputGwHost.value.trim() || 'localhost';
@@ -279,7 +450,9 @@ document.addEventListener('DOMContentLoaded', () => {
             port,
             timeoutMs: 500,
             maxRetries: 3,
-            heartbeatTimeoutMs: 3000
+            heartbeatTimeoutMs: 3000,
+            transport: document.getElementById('input-link').value,
+            mqtt: { username: 'operator', password: document.getElementById('input-mqtt-password').value }
         });
 
         // 3-Stage Command Events
@@ -321,10 +494,11 @@ document.addEventListener('DOMContentLoaded', () => {
 
         // WebSocket & Watchdog Events
         client.on('ws_connected', async () => {
-            elWsBadge.textContent = `WS: CONNECTED (${host}:${port})`;
+            const link = client.getTransport() === 'mqtt' ? 'MQTT' : 'WS';
+            elWsBadge.textContent = `${link}: CONNECTED`;
             elWsBadge.className = 'status-pill pill-ok';
             elWatchdogBanner.classList.add('hidden');
-            log(`WebSocket connected to ws://${host}:${port}/ws`, '#22c55e');
+            log(`${link} connected`, '#22c55e');
 
             try {
                 await client.getStatus();
@@ -332,9 +506,9 @@ document.addEventListener('DOMContentLoaded', () => {
         });
 
         client.on('ws_disconnected', () => {
-            elWsBadge.textContent = 'WS: DISCONNECTED';
+            elWsBadge.textContent = 'DISCONNECTED';
             elWsBadge.className = 'status-pill pill-err';
-            log('WebSocket disconnected — attempting auto-reconnect...', '#ef4444');
+            log('Disconnected from the gateway — reconnecting...', '#ef4444');
         });
 
         client.on('heartbeat_timeout', ({ timeSinceLastMs }) => {
@@ -363,6 +537,13 @@ document.addEventListener('DOMContentLoaded', () => {
             elModeBadge.textContent = `MODE: ${mode.toUpperCase()}`;
             btnModeProd.classList.toggle('mode-active', mode === 'production');
             btnModeBench.classList.toggle('mode-active', mode === 'benchmark');
+
+            if (mode === 'benchmark' && elBenchmarkPanel) {
+                elBenchmarkPanel.classList.remove('hidden');
+            }
+            if (status.transport && elBmTransportBadge) {
+                elBmTransportBadge.textContent = `TRANSPORT: ${String(status.transport).toUpperCase()}`;
+            }
 
             if (state !== 'fault') {
                 elFaultBanner.classList.add('hidden');
@@ -400,7 +581,7 @@ document.addEventListener('DOMContentLoaded', () => {
             if (status.params) {
                 const { cycle_time_ms, inspect_time_ms, N, K } = status.params;
                 elConfirmedTimings.textContent = `Cycle: ${cycle_time_ms} ms | Inspect: ${inspect_time_ms} ms`;
-                elActiveRuleLabel.textContent = `(part_id + ${K}) mod ${N} == 0`;
+                elActiveRuleLabel.textContent = N === null ? 'not set yet' : `(part_id + ${K}) mod ${N} == 0`;
             }
 
             if (status.devices) {
@@ -436,11 +617,39 @@ document.addEventListener('DOMContentLoaded', () => {
             log(`[SYSTEM FAULT] ${fault.code} (${fault.device}): ${fault.message}`, '#ef4444');
         });
 
-        client.connectWebSocket();
+        // Milestone 2: Benchmark Result Events (direct + fallback for unupdated client)
+        client.on('benchmark_result', (msg) => {
+            handleBenchmarkResult(msg);
+        });
+
+        client.on('unknown_message', (msg) => {
+            if (msg && msg.type === 'benchmark_result') {
+                handleBenchmarkResult(msg);
+            }
+        });
+
+        client.connect();
     }
 
     // --- Operator Command Button Handlers ---
     btnConnect.addEventListener('click', () => initClient());
+    document.getElementById('input-link').addEventListener('change', () => initClient());
+    document.getElementById('input-mqtt-password').addEventListener('change', () => {
+        if (document.getElementById('input-link').value === 'mqtt') initClient();
+    });
+
+    // Start and stop a benchmark. The results come back as benchmark_result events.
+    document.getElementById('btn-bm-start').addEventListener('click', () => {
+        client.sendCommand('/api/v1/benchmark/start', 'benchmark/start', {
+            transport: document.getElementById('input-bm-transport').value,
+            fault: document.getElementById('input-bm-fault').value,
+            count: parseInt(document.getElementById('input-bm-count').value, 10),
+            repetitions: parseInt(document.getElementById('input-bm-repetitions').value, 10)
+        });
+    });
+    document.getElementById('btn-bm-stop').addEventListener('click', () => {
+        client.sendCommand('/api/v1/benchmark/stop', 'benchmark/stop');
+    });
 
     btnStart.addEventListener('click', async () => {
         showValidationError('');
@@ -514,10 +723,87 @@ document.addEventListener('DOMContentLoaded', () => {
         try {
             const report = await client.getBatchReport();
             renderBatchReport(report, 'Fetched via GET /api/v1/batch/report');
+            if (report && report.benchmark) {
+                handleBenchmarkResult(report.benchmark);
+            } else if (report && report.avg_latency_ms !== undefined) {
+                handleBenchmarkResult(report);
+            }
         } catch (err) {
             log(`Failed to fetch batch report: ${err.message}`, '#ef4444');
         }
     });
+
+    if (btnToggleBenchPanel) {
+        btnToggleBenchPanel.addEventListener('click', () => {
+            if (elBenchmarkPanel) {
+                elBenchmarkPanel.classList.toggle('hidden');
+            }
+        });
+    }
+
+    if (btnCloseBm) {
+        btnCloseBm.addEventListener('click', () => {
+            if (elBenchmarkPanel) {
+                elBenchmarkPanel.classList.add('hidden');
+            }
+        });
+    }
+
+    if (btnClearBm) {
+        btnClearBm.addEventListener('click', () => {
+            benchmarkRuns.length = 0;
+            if (elBmTableBody) {
+                elBmTableBody.innerHTML = '<tr class="bm-empty-row"><td colspan="9">No benchmark runs recorded yet.</td></tr>';
+            }
+            if (elBmAvgLatency) elBmAvgLatency.textContent = '-- ms';
+            if (elBmMaxLatency) elBmMaxLatency.textContent = '-- ms';
+            if (elBmJitter) elBmJitter.textContent = '-- ms';
+            if (elBmThroughput) elBmThroughput.textContent = '-- pps';
+            if (elBmRetries) elBmRetries.textContent = '0 / 0';
+            if (elBmSubtitle) elBmSubtitle.textContent = 'Transport performance & HTTP/WS vs. MQTT comparison';
+            if (btnExportBmCsv) btnExportBmCsv.disabled = true;
+            renderBenchmarkComparison();
+        });
+    }
+
+    if (btnExportBmCsv) {
+        btnExportBmCsv.addEventListener('click', () => {
+            if (benchmarkRuns.length === 0) return;
+            const headers = [
+                'run',
+                'transport',
+                'target_parts',
+                'condition',
+                'avg_latency_ms',
+                'max_latency_ms',
+                'jitter_ms',
+                'throughput_pps',
+                'retries',
+                'dropped',
+                'timestamp_iso'
+            ];
+            const rows = benchmarkRuns.map(r => [
+                r.run,
+                `"${String(r.transport).replace(/"/g, '""')}"`,
+                r.target_parts,
+                `"${r.condition}"`,
+                r.avg_latency_ms.toFixed(2),
+                r.max_latency_ms.toFixed(2),
+                r.jitter_ms.toFixed(2),
+                r.throughput_pps.toFixed(2),
+                r.retries,
+                r.dropped,
+                new Date(r.ts).toISOString()
+            ].join(','));
+            const blob = new Blob([[headers.join(','), ...rows].join('\n')], { type: 'text/csv;charset=utf-8;' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `mct431_benchmark_${Date.now()}.csv`;
+            a.click();
+            URL.revokeObjectURL(url);
+        });
+    }
 
     btnCloseReport.addEventListener('click', () => {
         elReportPanel.classList.add('hidden');
@@ -556,4 +842,4 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // Boot initial connection
     initClient();
-});
+});

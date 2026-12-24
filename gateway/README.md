@@ -11,14 +11,14 @@ The PC between the operator dashboard and the two ESP32 boards (MCT 431 project)
 
 It follows **Interface Contract v1.1** and the project description. It never computes a verdict: ESP32 B does, the gateway only counts what B reports.
 
-Line-by-line explanation, the list of decisions the contract leaves open, and byte-level examples: **`Gateway_Explained.md`**.
+New to the code? Start with `../STUDY_GUIDE.md`. To run everything, double-click `../start.bat`.
 
 ## Setup (once)
 
 Python 3.10 or newer.
 
 ```
-cd D:\Networks\Project\gateway
+cd gateway
 python -m pip install -r requirements.txt
 ```
 
@@ -34,9 +34,11 @@ python -m pip install -r requirements.txt
 python gateway.py --serial COM10
 ```
 
-   To open the dashboard from the gateway itself, add `--ui-dir ..\ui\ui` and browse to `http://localhost:8080/`.
+   To open the dashboard from the gateway itself, add `--ui-dir ..\src\static` and browse to `http://localhost:8080/`.
 4. Set `GATEWAY_IP` in `ESP32_B/main/secrets.h` to this PC's IPv4 address (`ipconfig`), and power ESP32 B. It connects to TCP port 5000.
 5. Allow Python through **Windows Defender Firewall** for private networks. Ports needed: **5000** (ESP32 B) and **8080** (dashboard). Without this, B shows `cannot connect ... (no answer)`.
+
+(`../start.bat` uses port **8081** instead of the default 8080, so use 8081 in the addresses below if you started it that way.)
 
 What you should see on the console: `ESP32 B connected`, `esp32_a connected`, then the dashboard shows both devices green. Heartbeats are written to the log file only (add `-v` to see them on the console).
 
@@ -50,6 +52,7 @@ What you should see on the console: `ESP32 B connected`, `esp32_a connected`, th
 | `--ui-dir DIR` | Serve the dashboard files from this folder on the HTTP port. |
 | `--log-dir DIR` | Where the evidence logs go (default `logs` next to `gateway.py`). |
 | `-v` | Print heartbeats on the console too. |
+| `--mqtt HOST` | Also connect to the MQTT broker on this address. The password comes from the variable `MQTT_PASSWORD`. |
 | `--set KEY=VALUE` | Override any value in `gw/config.py` (repeatable), for example `--set queue_capacity=3`. |
 
 If the serial port cannot be opened the gateway keeps running and tries again every second, so unplugging and replugging ESP32 A needs no restart.
@@ -101,6 +104,7 @@ The queue holds **5** parts (the ones waiting plus the one being inspected; `que
 
 ```
 python -m unittest tests.test_codec tests.test_engine     # 139 tests, under a second
+python -m unittest tests.test_bench                       # benchmark and MQTT
 python -m unittest tests.test_e2e                         # about a minute, needs gcc (WSL or MSYS2 on Windows)
 ```
 
@@ -112,7 +116,8 @@ python -m unittest tests.test_e2e                         # about a minute, need
 
 ```
 gateway.py        command line entry point
-requirements.txt  pyserial, aiohttp
+requirements.txt  pyserial, aiohttp, paho-mqtt
+mosquitto/        broker settings and topic permissions
 gw/
   config.py       every tunable number (contract values marked)
   serialproto.py  CRC-16, SLIP, ATR record, the 16-byte production message
@@ -121,11 +126,13 @@ gw/
   links.py        the serial port and the TCP server
   server.py       HTTP, WebSocket, CORS, optional dashboard files
   evidence.py     the log file
+  bench.py        benchmark: send, receive, calculate, write CSV
+  bench_links.py  one class per benchmark protocol
+  mqtt_bridge.py  operator commands and status over MQTT
   app.py          wires everything together
 tests/            unit, engine and end-to-end tests
-Gateway_Explained.md
 ```
 
-## Not tested on real hardware yet
+## Tested on real hardware
 
-The tests use the firmware logic on a PC, not the boards. The real COM port, the Wi-Fi link and Windows' firewall behaviour are what the first integration run will test.
+On 24 December 2026 with both boards: batches with pause, resume and a full queue, and all six benchmark protocols. Evidence is in `logs/`.

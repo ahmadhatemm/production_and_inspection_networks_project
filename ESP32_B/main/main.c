@@ -40,10 +40,9 @@
 #define LED_GPIO  2                     /* blue LED on many DevKit boards; -1 if yours has none */
 
 static station_t s_station;
-static link_t    s_link;
 static volatile bool s_ip_ready;        /* set by the Wi-Fi event handler */
 
-static uint32_t now_ms(void)
+uint32_t now_ms(void)
 {
     return (uint32_t)(esp_timer_get_time() / 1000);
 }
@@ -58,9 +57,7 @@ static void log_cb(const char *tag, const char *text, size_t len, void *ctx)
 }
 
 /* Progress lines (Wi-Fi and connection), tagged NET, in the same format as the evidence log. */
-static void net_say(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
-
-static void net_say(const char *fmt, ...)
+void net_say(const char *fmt, ...)
 {
     char line[128];
     va_list ap;
@@ -69,11 +66,6 @@ static void net_say(const char *fmt, ...)
     vsnprintf(line, sizeof(line), fmt, ap);
     va_end(ap);
     printf("[%10lu ms] NET %s\n", (unsigned long)now_ms(), line);
-}
-
-static void note_cb(const char *text)
-{
-    net_say("%s", text);
 }
 
 /* ---- LED -------------------------------------------------------------- */
@@ -88,38 +80,17 @@ static void led_setup(void)
 }
 
 /* off = no connection to the gateway, steady on = connected and idle, fast blink = inspecting */
-static void idle_cb(void *user)
+static void led_update(void)
 {
 #if LED_GPIO >= 0
-    const station_t *st = (const station_t *)user;
-    int level = 0;
+    station_state_t state = station_state(&s_station);
+    bool on = state == STATION_IDLE || (state == STATION_INSPECTING && (now_ms() / 100) % 2 == 0);
 
-    switch (station_state(st)) {
-    case STATION_IDLE:
-        level = 1;
-        break;
-    case STATION_INSPECTING:
-        level = (int)((now_ms() / 100u) & 1u);
-        break;
-    default:
-        break;
-    }
-    gpio_set_level((gpio_num_t)LED_GPIO, level);
-#else
-    (void)user;
+    gpio_set_level((gpio_num_t)LED_GPIO, on);
 #endif
 }
 
-/* ---- environment for link.c ------------------------------------------- */
-
-static void sleep_cb(uint32_t ms)
-{
-    TickType_t t = pdMS_TO_TICKS(ms);
-
-    vTaskDelay(t == 0 ? 1 : t);         /* never 0: the idle task has to get its turn */
-}
-
-static bool net_ready_cb(void)
+bool net_ready(void)
 {
     return s_ip_ready;
 }
@@ -180,22 +151,13 @@ static void wifi_start(void)
 
 void app_main(void)
 {
-    const link_env_t env = {
-        .now_ms = now_ms,
-        .sleep_ms = sleep_cb,
-        .net_ready = net_ready_cb,
-        .idle = idle_cb,
-        .user = &s_station,
-        .note = note_cb,
-    };
-
     net_say("ESP32 B %s starting: Wi-Fi \"%s\", gateway %s:%d", FW_VERSION, WIFI_SSID, GATEWAY_IP, GATEWAY_PORT);
     if (strcmp(WIFI_SSID, "CHANGE_ME") == 0) {
         net_say("WARNING: no Wi-Fi name set. Copy secrets.example.h to secrets.h, edit it, then build and flash again.");
     }
     led_setup();
     station_init(&s_station, NULL, log_cb, NULL);
-    link_init(&s_link, &s_station, GATEWAY_IP, GATEWAY_PORT, &env);
+    link_init(&s_station, GATEWAY_IP, GATEWAY_PORT);
     wifi_start();
 
     /* benchmark mode: each protocol waits for test records in its own task */
@@ -205,6 +167,7 @@ void app_main(void)
     bench_mqtt_start();
 
     for (;;) {
-        link_step(&s_link);
+        link_step(&s_station);
+        led_update();
     }
 }

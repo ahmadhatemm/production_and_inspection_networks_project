@@ -19,7 +19,7 @@ The system consists of three main components:
                   Operator PC / Browser
                            |
                      HTTP / WebSocket
-                       Port 8080
+                       Port 8081
                            |
                     +-------------+
                     |   Python    |
@@ -48,7 +48,7 @@ The system consists of three main components:
 
 - ESP32 A serial connection: 115200 baud, 8N1.
 - ESP32 B TCP connection: Gateway port 5000.
-- Dashboard and API: Gateway port 8080 by default.
+- Dashboard and API: Gateway port 8081 (set in `start.bat`).
 
 ## 3. Main Features
 
@@ -118,6 +118,9 @@ production_and_inspection_networks_project/
 │   ├── test/
 │   └── README.md
 │
+├── start.bat, check.bat, setup_once.bat
+├── STUDY_GUIDE.md, MILESTONE2.md
+│
 ├── gateway/
 │   ├── gw/
 │   │   ├── config.py
@@ -126,15 +129,17 @@ production_and_inspection_networks_project/
 │   │   ├── engine.py
 │   │   ├── links.py
 │   │   ├── server.py
+│   │   ├── bench.py, bench_links.py
+│   │   ├── mqtt_bridge.py
 │   │   └── evidence.py
 │   │
 │   ├── tests/
-│   ├── gateway.py
-│   └── .venv/
+│   ├── mosquitto/
+│   └── gateway.py
 │
 └── src/
     └── static/
-        └── index.html
+        └── index.html, app.js, ...
 ```
 
 *The structure above highlights the main project components; build files and additional modules may also be present.*
@@ -179,45 +184,22 @@ The Gateway communicates with ESP32 A through its USB serial interface.
 
 Both devices must be connected to the appropriate network and powered during physical integration testing.
 
-### 6.3 Configure the Python Gateway
+### 6.3 Start the Gateway
 
-Open a terminal in the `gateway` directory.
-
-Create and activate a virtual environment:
-
-**Windows PowerShell**
-
-```powershell
-python -m venv .venv
-.\.venv\Scripts\Activate.ps1
-```
-
-Install the Python dependencies using the project's dependency file, if provided.
-
-Connect ESP32 A and identify its serial port (for example, `COM3`).
-
-Start the Gateway:
-
-```powershell
-python gateway.py --serial COM3 --ui-dir ..\src\static -v
-```
-
-Replace `COM3` with the actual serial port assigned to ESP32 A.
-
-The Gateway starts the serial connection, TCP server, HTTP API, and WebSocket services.
+Do the one-time setup in `MILESTONE2.md` (Python packages, Mosquitto, passwords), then double-click `start.bat`. It starts the MQTT broker, the Gateway and the dashboard. If ESP32 A is not on `COM10`, change the port at the top of `start.bat`.
 
 ### 6.4 Open the Dashboard
 
 On the Gateway computer, open:
 
 ```text
-http://localhost:8080/
+http://localhost:8081/
 ```
 
 To access the dashboard from another computer on the same network, use:
 
 ```text
-http://GATEWAY_IP:8080/
+http://GATEWAY_IP:8081/
 ```
 
 Replace `GATEWAY_IP` with the Gateway computer's Wi-Fi IPv4 address.
@@ -296,15 +278,9 @@ The captured communication included:
 
 Matching job identifiers and inspection verdicts were checked against the configured inspection rule.
 
-## 9. Known Scope and Limitations
+## 9. Milestone 2
 
-This project was developed in milestones.
-
-The Milestone 1 implementation focuses on the production and inspection workflow, device communication, Gateway coordination, and operator dashboard.
-
-Features assigned to later milestones, including formal communication benchmarking and MQTT authentication, should be considered separately from the current Milestone 1 implementation.
-
-Some physical behaviours, such as the exact queue-full blocking and recovery sequence, were not conclusively established by the recorded physical evidence and should not be interpreted as fully verified.
+Milestone 2 adds the benchmark mode (serial, TCP, UDP, MQTT QoS 0 and 1, Modbus TCP), fault tests, and operator control over MQTT with passwords and topic permissions. See `MILESTONE2.md`. To learn the code, start with `STUDY_GUIDE.md`.
 
 ## 10. Drive Link for Videos and Screenshots
 https://drive.google.com/drive/folders/1U3tSpgfAAdWNYgtdZGjCkuK5Q9MUFsst?usp=sharing

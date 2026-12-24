@@ -8,6 +8,8 @@ venv/
 # Passwords: never on GitHub
 secrets.h
 gateway/mosquitto/passwd
+gateway/mosquitto/gateway_password.txt
+gateway/mosquitto/mosquitto.log
 
 # ESP-IDF generated build files
 build/
@@ -23,3 +25,6 @@ gateway/logs/
 
 # Miscellaneous 
 *.pdf 
+
+# Files saved by the Claude app
+Claude outputs/

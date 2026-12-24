@@ -55,7 +55,6 @@
 /* ---- Implementation limits (not in the contract) ------------------------ */
 #define STATION_MSG_MAX          192    /* largest message this station builds              */
 #define STATION_OUTBOX           4      /* messages waiting for an ACK at the same time     */
-#define STATION_LOG_HEARTBEATS   1      /* 0 = leave heartbeats out of the log              */
 
 /* ---- Connection handling (not in the contract) -------------------------- */
 #define LINK_RECONNECT_MS        1000   /* wait this long between connection attempts       */

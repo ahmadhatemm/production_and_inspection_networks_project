@@ -158,7 +158,7 @@ class ModbusLink:
 
     Modbus only reads and writes registers, so one record needs at least two transactions:
       1. write request_id, length and the record to register 0
-      2. read from register 100 until done_id equals our request_id
+      2. read from register 100 until done_id equals our request_id (length 0 there = ESP32 B refused the record)
     A successful write is not taken as an answer, and an old answer has the wrong done_id.
     """
 
@@ -168,6 +168,7 @@ class ModbusLink:
     def __init__(self, ip: str, port: int) -> None:
         self.ip, self.port = ip, port
         self.request_id = 0
+        self.transactions = 0                       # writes + reads, for the results
 
     def open(self) -> None:
         self.sock = tcp_connect(self.ip, self.port)
@@ -187,7 +188,8 @@ class ModbusLink:
             reply = self._transaction(struct.pack(">BHH", self.READ, self.RESPONSE_ADDR, registers))
             done_id, length = struct.unpack(">HH", reply[2:6])
             if done_id == self.request_id:
-                self.received.append(reply[6:6 + length])
+                if length:
+                    self.received.append(reply[6:6 + length])
                 return
             time.sleep(0.002)
 
@@ -203,6 +205,7 @@ class ModbusLink:
         self.sock.sendall(header + pdu)
         length = struct.unpack(">H", self._read_exact(7)[4:6])[0]
         reply = self._read_exact(length - 1)
+        self.transactions += 1
         if reply[0] != pdu[0]:
             raise ConnectionError(f"Modbus exception {reply[1]}")
         return reply

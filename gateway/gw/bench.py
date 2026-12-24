@@ -76,6 +76,7 @@ def run_one(link, test_id: int, size: int, rate: int, count: int, fault: str, st
             elif now() >= t_end:
                 return
 
+    transactions = getattr(link, "transactions", None)      # only Modbus counts them
     start = now()
     for seq in range(count):
         receive_until(start + seq / rate)                   # wait for this record's turn, receiving meanwhile
@@ -125,9 +126,10 @@ def run_one(link, test_id: int, size: int, rate: int, count: int, fault: str, st
         "goodput_bytes_s": rounded(good * size / total_time) if total_time > 0 else None,
         "throughput_pps": rounded(good / total_time) if total_time > 0 else None,
         "success_pct": rounded(100 * good / count),
-        "missing": count - len(rtts), "corrupted": corrupted, "duplicates": duplicates,
+        "dropped": count - len(rtts), "corrupted": corrupted, "duplicates": duplicates,
         "out_of_order": out_of_order, "late": late,
         "recovery_s": rounded(recovery_s),
+        "modbus_transactions": None if transactions is None else link.transactions - transactions,
     }
     return result, [(seq, rounded(rtts[seq] * 1000) if seq in rtts else None) for seq in range(count)]
 

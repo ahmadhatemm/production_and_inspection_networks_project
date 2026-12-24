@@ -2,7 +2,7 @@
 
 Firmware (C, ESP-IDF) for the inspection station of the MCT 431 project. It connects over Wi-Fi and TCP to the gateway (port 5000), receives `CONFIG` and `JOB_REQ`, waits the configured inspection time, and returns a `JOB_RESULT` with PASS or FAIL: **FAIL when `(part_id + K) mod N == 0`**.
 
-Full line-by-line explanation, the list of decisions the contract leaves open, and byte-level examples: **`ESP32_B_Explained.md`**.
+New to the code? Start with `../STUDY_GUIDE.md`.
 
 ## Before you build
 
@@ -25,9 +25,8 @@ main/
   secrets.h     your Wi-Fi, gateway address and MQTT password (you create it, not in git)
   bench_*.c     benchmark mode, see MILESTONE2.md
   main.c        Wi-Fi start-up, LED, app_main
-  link.c/.h     TCP connection, reconnect (lwIP on the board, POSIX on a PC)
-  tcpframe.*    4-byte big-endian length framing
-  jsonmini.*    flat JSON object reader
+  link.c/.h     TCP connection, reconnect, 4-byte length in front of each message
+  idf_component.yml   libraries ESP-IDF downloads: MQTT client and cJSON
   station.*     all protocol rules: ACKs, retries, duplicates, timers, verdict
 test/
   test_b.c, test.mk   PC unit tests:  make -f test.mk
@@ -39,7 +38,7 @@ test/
 
 - Without a board: `cd test && make -f test.mk` (needs gcc; use WSL or MSYS2 on Windows).
 - With a board and no gateway yet: run `python test/host_check_b.py` on a PC on the same network, set `GATEWAY_IP` (in `secrets.h`) to that PC's address, allow Python through the firewall, flash, and watch the 24 checks.
-- The Wi-Fi/lwIP code could only be syntax-checked off the board. The first flash is its first real test.
+- With the real gateway: `check.bat` in the main folder.
 
 ## Gateway must know
 
