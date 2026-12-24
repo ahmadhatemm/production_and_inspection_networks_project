@@ -173,7 +173,7 @@ The production link is the custom TCP one from Milestone 1, which the project de
 | Stale data | A result older than `inspect_time_ms` + 3000 ms, or for another job, is refused and raises the `STALE_RESULT` fault |
 | Duplicates | ESP32 B remembers the last 32 `job_id` values and repeats the stored result instead of inspecting again |
 
-Test of 24 December 2026 (500 records, 3 repetitions per condition, home Wi-Fi, benchmark firmware of the team version by Karam): over all conditions TCP averaged 20 ms round trip and answered everything. Modbus TCP averaged 23 ms, UDP 32 ms, MQTT QoS 1 43 ms and QoS 0 63 ms.
+Test of 24 December 2026 (500 records, 3 repetitions per condition, home Wi-Fi, benchmark firmware of the team version by Karam): over all conditions TCP averaged 20 ms round trip and answered everything. Modbus TCP averaged 23 ms, UDP 32 ms, MQTT QoS 1 43 ms and QoS 0 63 ms. All data and plots are in `results/`.
 
 ## Questions you may be asked
 
