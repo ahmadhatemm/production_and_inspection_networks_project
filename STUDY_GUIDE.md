@@ -84,12 +84,13 @@ You only need to know what these do, not every line: `app.py` (connects everythi
 
 ## 7. Live demo
 
-1. Double-click `start.bat`. Wait until both stations are green.
-2. Enter the examiner's N and K, press **Apply Rule Parameters**.
-3. Enter the times and the number of parts, press **Start Batch**.
+1. Double-click `start.bat`. Wait until the page says "Ready for a batch".
+2. Fill in the sentence under **Next batch** with the examiner's numbers: parts, times, K and N.
+3. Press **Start**. The dashboard sends the rule to ESP32 B first, then starts the batch. To change the rule while paused, press **Send only the rule**.
 4. Queue full: use cycle time 200, inspect time 1000.
 5. Fault: unplug a board during a batch, plug it in again, **Clear Fault**.
-6. Benchmark: press **Benchmark**, choose a protocol, 100 records, 1 repetition, **Start Benchmark**.
-7. MQTT: set **Operator Link** to MQTT and type the `operator` password. Everything still works.
+6. Benchmark: open the **Benchmark** page, choose a protocol, 20 messages, 1 repeat, **Start**.
+7. MQTT: on the **Log** page choose **MQTT, with a password**, type the `operator` password and press **Connect**. Everything still works.
+8. The **Log** page shows when each command was delivered, accepted and completed.
 
 More questions and answers, the topics, the Modbus registers and the result format are in `MILESTONE2.md`.

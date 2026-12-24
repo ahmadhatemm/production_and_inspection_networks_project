@@ -1,845 +1,442 @@
-// Line 01 — Production & Inspection Control HMI Controller
-// Binds UI controls and telemetry views to OperatorClient
+/* The dashboard. It only shows what the gateway reports, and never decides PASS or FAIL itself.
+ *
+ * operator_client.js does the talking (HTTP + WebSocket, or MQTT) and calls us with events:
+ *   status          once a second: state, mode, counts, queue, both boards   -> showStatus()
+ *   part_event      one part moved on: queued, ... completed (PASS or FAIL)  -> onPart()
+ *   cmd_...         a command was delivered, accepted, completed, ...        -> setCommand()
+ *   benchmark_result, batch_complete, fault
+ */
+const $ = (id) => document.getElementById(id);
 
-document.addEventListener('DOMContentLoaded', () => {
-    // Connection & Header Badges
-    const inputGwHost = document.getElementById('input-gw-host');
-    const inputGwPort = document.getElementById('input-gw-port');
-    const btnConnect = document.getElementById('btn-connect');
+let client = null;
+let online = false;
+let status = null;                  // the last status message
+let faultText = '';
+let report = null;                  // the last finished batch
+let benchRunning = false;
+let parts = new Map();              // part_id -> {id, madeAt, waited, verdict, el}
+const partLog = [];                 // every finished part, for the CSV file
+const commands = new Map();         // cmd_id -> its table row
+const runs = [];                    // benchmark runs of this session
 
-    const elModeBadge = document.getElementById('mode-badge');
-    const elWsBadge = document.getElementById('ws-status-badge');
-    const elHeartbeatBadge = document.getElementById('heartbeat-badge');
+/* ------------------------------ production page ------------------------------ */
 
-    // Alert Banners & Report Drawer
-    const elWatchdogBanner = document.getElementById('watchdog-banner');
-    const elWatchdogText = document.getElementById('watchdog-text');
-    const elFaultBanner = document.getElementById('fault-banner');
-    const elFaultCode = document.getElementById('fault-code');
-    const elFaultDevice = document.getElementById('fault-device');
-    const elFaultMessage = document.getElementById('fault-message');
-    const btnBannerClearFault = document.getElementById('btn-banner-clear-fault');
+const STATES = { idle: 'Idle', running: 'Running', paused: 'Paused', fault: 'Fault' };
 
-    const elReportPanel = document.getElementById('report-panel');
-    const elReportSubtitle = document.getElementById('report-subtitle');
-    const btnExportCsv = document.getElementById('btn-export-csv');
-    const btnCloseReport = document.getElementById('btn-close-report');
-    const btnFetchReport = document.getElementById('btn-fetch-report');
-
-    // Milestone 2: Benchmark Results Panel Elements
-    const elBenchmarkPanel = document.getElementById('benchmark-panel');
-    const elBmSubtitle = document.getElementById('bm-subtitle');
-    const elBmTransportBadge = document.getElementById('bm-transport-badge');
-    const elBmAvgLatency = document.getElementById('bm-avg-latency');
-    const elBmMaxLatency = document.getElementById('bm-max-latency');
-    const elBmJitter = document.getElementById('bm-jitter');
-    const elBmThroughput = document.getElementById('bm-throughput');
-    const elBmRetries = document.getElementById('bm-retries');
-    const elBmDeltaBar = document.getElementById('bm-delta-bar');
-    const elBmCompareBody = document.getElementById('bm-compare-body');
-    const elBmTableBody = document.getElementById('bm-table-body');
-    const btnExportBmCsv = document.getElementById('btn-export-bm-csv');
-    const btnClearBm = document.getElementById('btn-clear-bm');
-    const btnCloseBm = document.getElementById('btn-close-bm');
-    const btnToggleBenchPanel = document.getElementById('btn-toggle-bench-panel');
-
-    // KPI Cards
-    const elStateLed = document.getElementById('state-led');
-    const elGatewayState = document.getElementById('gateway-state');
-    const elStateHint = document.getElementById('state-hint');
-    const elProduced = document.getElementById('count-produced');
-    const elQueued = document.getElementById('count-queued');
-    const elInspected = document.getElementById('count-inspected');
-    const elTarget = document.getElementById('count-target');
-    const elBatchBar = document.getElementById('batch-bar');
-
-    const elAccepted = document.getElementById('count-accepted');
-    const elRejected = document.getElementById('count-rejected');
-    const elActiveRuleLabel = document.getElementById('active-rule-label');
-    const elConfirmedTimings = document.getElementById('confirmed-timings');
-
-    const elQueueDepth = document.getElementById('queue-depth');
-    const elQueueCapLabel = document.getElementById('queue-cap-label');
-    const elQueueBar = document.getElementById('queue-bar');
-    const elQueueBlocked = document.getElementById('queue-blocked');
-
-    // Field Device Nodes (Station A & Station B)
-    const elEspALed = document.getElementById('esp-a-led');
-    const elEspAStatus = document.getElementById('esp-a-status');
-    const elEspAHb = document.getElementById('esp-a-hb');
-    const elEspAHbBar = document.getElementById('esp-a-hb-bar');
-
-    const elEspBLed = document.getElementById('esp-b-led');
-    const elEspBStatus = document.getElementById('esp-b-status');
-    const elEspBHb = document.getElementById('esp-b-hb');
-    const elEspBHbBar = document.getElementById('esp-b-hb-bar');
-
-    // Forms & Action Buttons
-    const elValidationMsg = document.getElementById('validation-msg');
-    const inputTargetParts = document.getElementById('input-target-parts');
-    const inputCycleTime = document.getElementById('input-cycle-time');
-    const inputInspectTime = document.getElementById('input-inspect-time');
-    const inputRuleN = document.getElementById('input-rule-n');
-    const inputRuleK = document.getElementById('input-rule-k');
-    const elRulePreviewChips = document.getElementById('rule-preview-chips');
-
-    const btnStart = document.getElementById('btn-start');
-    const btnPause = document.getElementById('btn-pause');
-    const btnResume = document.getElementById('btn-resume');
-    const btnStop = document.getElementById('btn-stop');
-    const btnClearFault = document.getElementById('btn-clear-fault');
-    const btnSetConfig = document.getElementById('btn-set-config');
-    const btnModeProd = document.getElementById('btn-mode-prod');
-    const btnModeBench = document.getElementById('btn-mode-bench');
-
-    // Tables & Console
-    const tableCmdsBody = document.querySelector('#table-cmds tbody');
-    const tablePartsBody = document.querySelector('#table-parts tbody');
-    const logBox = document.getElementById('log-box');
-
-    // Auto-populate Gateway IP/Port from current browser URL
-    inputGwHost.value = window.location.hostname || 'localhost';
-    inputGwPort.value = window.location.port ? parseInt(window.location.port, 10) : 8080;
-
-    let client = null;
-    const activeCommandRows = new Map();
-    const activePartRows = new Map();
-    const partHistory = [];
-    const benchmarkRuns = [];
-
-    const STATE_META = {
-        idle: { hint: 'Ready for configuration or batch start', led: 'led-gray' },
-        running: { hint: 'Production & inspection active', led: 'led-green' },
-        paused: { hint: 'Batch paused — inspection rule editable', led: 'led-amber' },
-        fault: { hint: 'System halted — clear fault to return to idle', led: 'led-red' }
-    };
-
-    function log(msg, color = '#86efac') {
-        const timeStr = new Date().toISOString().substring(11, 23);
-        const div = document.createElement('div');
-        div.style.color = color;
-        div.textContent = `[${timeStr}] ${msg}`;
-        logBox.appendChild(div);
-        logBox.scrollTop = logBox.scrollHeight;
+function showStatus(s) {
+    const before = status;
+    status = s;
+    const b = s.batch;
+    if (before && (b.produced < before.batch.produced || (s.state === 'running' && before.state === 'idle'))) {
+        clearParts(b.produced);
     }
+    if (s.state === 'running') report = null;
+    if (s.mode === 'production') benchRunning = false;
 
-    function showValidationError(msg) {
-        if (!msg) {
-            elValidationMsg.classList.add('hidden');
-            elValidationMsg.textContent = '';
-            return;
-        }
-        elValidationMsg.textContent = msg;
-        elValidationMsg.classList.remove('hidden');
+    // Opened in the middle of a batch: these parts are waiting, but we did not see when they were made
+    for (let id = b.inspected + 1; id <= b.inspected + s.queue.depth; id++) {
+        if (!parts.has(id)) parts.set(id, { id, madeAt: null });
     }
-
-    // Live deterministic preview: FAIL when (part_id + K) mod N == 0
-    function updateRulePreview() {
-        const N = parseInt(inputRuleN.value, 10);
-        const K = parseInt(inputRuleK.value, 10);
-        elRulePreviewChips.innerHTML = '';
-
-        if (isNaN(N) || N < 1 || isNaN(K) || K < 0) {
-            elRulePreviewChips.innerHTML = '<span style="color:#ef4444;">Invalid N (&ge;1) or K (&ge;0)</span>';
-            return;
-        }
-
-        for (let partId = 1; partId <= 8; partId++) {
-            const isFail = ((partId + K) % N) === 0;
-            const chip = document.createElement('span');
-            chip.className = isFail ? 'chip-fail' : 'chip-pass';
-            chip.textContent = `#${partId}:${isFail ? 'FAIL' : 'PASS'}`;
-            elRulePreviewChips.appendChild(chip);
+    if (!before && s.params.N) {                    // show the rule and the times that are really in use
+        $('in-n').value = s.params.N;
+        $('in-k').value = s.params.K;
+        if (b.target) {
+            $('in-cycle').value = s.params.cycle_time_ms;
+            $('in-inspect').value = s.params.inspect_time_ms;
         }
     }
+    draw();
+}
 
-    inputRuleN.addEventListener('input', updateRulePreview);
-    inputRuleK.addEventListener('input', updateRulePreview);
-    updateRulePreview();
-
-    // --- 3-Stage Command Table Updater ---
-    function addOrUpdateCmdRow(cmd_id, cmdName, stage, details = '') {
-        let row = activeCommandRows.get(cmd_id);
-        if (!row) {
-            row = document.createElement('tr');
-            row.innerHTML = `
-                <td class="mono"><strong>#${cmd_id}</strong></td>
-                <td class="mono"><code>${cmdName}</code></td>
-                <td class="col-delivered"><span class="tag-stage">SENDING</span></td>
-                <td class="col-accepted">-</td>
-                <td class="col-completed">-</td>
-                <td class="col-details">${details}</td>
-            `;
-            tableCmdsBody.prepend(row);
-            activeCommandRows.set(cmd_id, row);
-        }
-
-        const tdDelivered = row.querySelector('.col-delivered');
-        const tdAccepted = row.querySelector('.col-accepted');
-        const tdCompleted = row.querySelector('.col-completed');
-        const tdDetails = row.querySelector('.col-details');
-
-        if (stage === 'delivered') {
-            tdDelivered.innerHTML = `<span class="tag-delivered">DELIVERED</span>`;
-        } else if (stage === 'accepted') {
-            tdDelivered.innerHTML = `<span class="tag-delivered">DELIVERED</span>`;
-            tdAccepted.innerHTML = `<span class="tag-accepted">ACCEPTED</span>`;
-        } else if (stage === 'completed') {
-            tdDelivered.innerHTML = `<span class="tag-delivered">DELIVERED</span>`;
-            tdAccepted.innerHTML = `<span class="tag-accepted">ACCEPTED</span>`;
-            tdCompleted.innerHTML = `<span class="tag-completed">COMPLETED</span>`;
-        } else if (stage === 'rejected') {
-            tdAccepted.innerHTML = `<span class="tag-rejected">REJECTED</span>`;
-        } else if (stage === 'failed') {
-            tdDelivered.innerHTML = `<span class="tag-rejected">FAILED</span>`;
-        }
-
-        if (details) {
-            tdDetails.textContent = details;
+function clearParts(keepUpTo = 0) {
+    for (const [id, p] of parts) {
+        if (id > keepUpTo || p.verdict) {
+            if (p.el) p.el.remove();
+            parts.delete(id);
         }
     }
+}
 
-    // --- 5-Stage Part & Inspection Pipeline Updater ---
-    function updatePartRow(msg) {
-        let row = activePartRows.get(msg.part_id);
-        if (!row) {
-            row = document.createElement('tr');
-            row.innerHTML = `
-                <td class="mono"><strong>#${msg.part_id}</strong></td>
-                <td class="col-job mono">-</td>
-                <td class="col-stage">-</td>
-                <td class="col-verdict"><span style="color:var(--text-muted);">PENDING</span></td>
-                <td class="col-ts mono">-</td>
-            `;
-            tablePartsBody.prepend(row);
-            activePartRows.set(msg.part_id, row);
-
-            if (tablePartsBody.children.length > 100) {
-                tablePartsBody.removeChild(tablePartsBody.lastChild);
-            }
-        }
-
-        if (msg.job_id !== undefined && msg.job_id !== null) {
-            row.querySelector('.col-job').textContent = `#${msg.job_id}`;
-        }
-
-        const stageClass = msg.stage === 'completed' ? 'tag-completed' : 'tag-stage';
-        row.querySelector('.col-stage').innerHTML = `<span class="${stageClass}">${msg.stage}</span>`;
-
-        if (msg.stage === 'completed' && msg.verdict) {
-            const isPass = msg.verdict === 'PASS';
-            row.querySelector('.col-verdict').innerHTML = `<span class="${isPass ? 'verdict-pass' : 'verdict-fail'}">${msg.verdict}</span>`;
-            partHistory.push({
-                part_id: msg.part_id,
-                job_id: msg.job_id,
-                verdict: msg.verdict,
-                ts: msg.ts
-            });
-        }
-
-        row.querySelector('.col-ts').textContent = new Date(msg.ts || Date.now()).toLocaleTimeString();
+function onPart(msg) {
+    let p = parts.get(msg.part_id);
+    if (msg.stage === 'produced' && msg.part_id === 1 || p && p.verdict && msg.stage !== 'completed') {
+        clearParts();                               // part numbers start again: a new batch
+        p = null;
     }
-
-    // --- Device Connectivity & Heartbeat Age Updater ---
-    function updateDeviceCard(dev, elLed, elStatus, elHb, elBar) {
-        if (!dev) return;
-        const connected = Boolean(dev.connected);
-        const ageMs = dev.heartbeat_age_ms !== undefined ? dev.heartbeat_age_ms : 0;
-
-        elLed.className = `led-indicator ${connected ? 'led-green' : 'led-red'}`;
-        elStatus.textContent = connected ? 'CONNECTED' : 'DISCONNECTED';
-        elStatus.className = `node-badge ${connected ? 'badge-online' : 'badge-offline'}`;
-        elHb.textContent = `${ageMs} ms`;
-
-        const pct = Math.min(100, (ageMs / 3000) * 100);
-        elBar.style.width = `${pct}%`;
-        if (!connected || ageMs >= 2500) {
-            elBar.style.background = '#ef4444';
-        } else if (ageMs >= 1500) {
-            elBar.style.background = '#f59e0b';
-        } else {
-            elBar.style.background = '#22c55e';
-        }
+    if (msg.stage === 'produced') parts.set(msg.part_id, { id: msg.part_id, madeAt: msg.ts });
+    if (msg.stage === 'queued' && p) p.queued = true;
+    if (msg.stage === 'completed') {
+        if (!p) parts.set(msg.part_id, p = { id: msg.part_id, madeAt: null });
+        p.verdict = msg.verdict;
+        p.waited = p.madeAt ? msg.ts - p.madeAt : null;
+        partLog.push([msg.part_id, msg.job_id, msg.verdict, p.waited === null ? '' : p.waited, new Date(msg.ts).toISOString()]);
+        const el = p.el;
+        setTimeout(() => el && el.remove(), 1100);  // it has left the belt
     }
+    draw();
+}
 
-    // --- Batch Completion Summary Drawer ---
-    function renderBatchReport(report, sourceLabel = 'Live Batch Completion Event') {
-        if (!report) return;
-        const target = report.target || 0;
-        const inspected = report.inspected || 0;
-        const accepted = report.accepted || 0;
-        const rejected = report.rejected || 0;
-        const yieldPct = inspected > 0 ? ((accepted / inspected) * 100).toFixed(1) : '0.0';
+function draw() {
+    if (!status) return;
+    const s = status, b = s.batch, q = s.queue, a = s.devices.esp32_a, bb = s.devices.esp32_b;
+    const benchMode = s.mode === 'benchmark';
+    const state = online ? s.state : 'offline';
+    document.body.dataset.state = state;
 
-        document.getElementById('rep-target').textContent = target;
-        document.getElementById('rep-produced').textContent = report.produced || 0;
-        document.getElementById('rep-inspected').textContent = inspected;
-        document.getElementById('rep-accepted').textContent = accepted;
-        document.getElementById('rep-rejected').textContent = rejected;
-        document.getElementById('rep-yield').textContent = `${yieldPct}%`;
-        document.getElementById('rep-duration').textContent = report.duration_ms !== undefined ? `${report.duration_ms} ms` : 'N/A';
-
-        elReportSubtitle.textContent = `${sourceLabel} • ${new Date(report.ts || Date.now()).toLocaleTimeString()}`;
-        elReportPanel.classList.remove('hidden');
+    /* the title and the buttons */
+    let title = STATES[s.state], detail = `${b.inspected} of ${b.target} parts inspected`;
+    if (!online) {
+        title = 'No connection';
+        detail = 'The gateway is not answering. What you see below may be old.';
+    } else if (s.state === 'fault') {
+        detail = faultText || 'Something stopped the batch. The log says what.';
+    } else if (benchRunning) {
+        title = 'Benchmarking';
+        detail = 'ESP32 A comes back when the benchmark has finished.';
+    } else if (s.state === 'idle' && report) {
+        title = 'Batch complete';
+        detail = `${report.accepted} accepted and ${report.rejected} rejected in ${(report.duration_ms / 1000).toFixed(1)} s`;
+    } else if (s.state === 'idle') {
+        detail = a.connected && bb.connected ? 'Ready for a batch' : 'Waiting for both boards';
     }
+    $('headline').textContent = title;
+    $('detail').textContent = detail;
+    $('btn-main').textContent = { idle: 'Start', running: 'Pause', paused: 'Resume', fault: 'Clear fault' }[s.state];
+    $('btn-main').disabled = !online || benchRunning || (s.state === 'idle' && !(a.connected && bb.connected));
+    $('btn-stop').disabled = !online || (s.state !== 'running' && s.state !== 'paused');
+    $('btn-rule').disabled = !online || (s.state !== 'idle' && s.state !== 'paused');
 
-    // --- Milestone 2: Benchmark Results Panel Helpers ---
-    function getTransportTagClass(transport) {
-        const t = String(transport || '').toUpperCase();
-        if (t.includes('MQTT')) return 'transport-mqtt';
-        if (t.includes('HTTP') || t.includes('WS')) return 'transport-http';
-        return 'transport-other';
+    /* the two stations */
+    const inUse = benchRunning || (benchMode && !a.connected);
+    $('station-a').classList.toggle('off', !a.connected);
+    $('a-note').textContent = inUse ? 'In use by the benchmark'
+        : !a.connected ? 'Not connected'
+        : q.blocked ? 'Waiting for a free place'
+        : s.state === 'running' ? (b.produced >= b.target ? 'All parts made' : `Making part ${b.produced + 1}`)
+        : s.state === 'paused' ? 'Paused' : 'Connected by USB';
+    const inspecting = q.depth > 0 && bb.connected;
+    $('beam').classList.toggle('on', inspecting);
+    $('b-note').lastElementChild.textContent = !bb.connected ? 'is not connected'
+        : benchRunning ? 'is answering the benchmark'
+        : inspecting ? `checks part ${b.inspected + 1}` : 'has nothing to check';
+    $('queue-note').textContent = q.blocked ? `Production waits for a free place, ${q.depth} of ${q.capacity} used`
+        : q.depth ? `${q.depth} of ${q.capacity} places in the queue used` : 'The queue is empty';
+    for (const key of ['accepted', 'rejected']) {
+        $(key).firstElementChild.textContent = b[key];
+        $(key).classList.toggle('long', b[key] > 999);
     }
+    drawParts(q);
+    drawBars();
+    showDevices();
+    drawBenchmarkStatus();
+}
 
-    function createCell(text, className = '') {
-        const td = document.createElement('td');
-        if (className) td.className = className;
-        td.textContent = text;
-        return td;
+/* Places every box: waiting parts stand in a row behind the arch, finished ones roll on or fall into the chute. */
+function drawParts(q) {
+    const step = Math.min(8.4, 42 / Math.max(1, q.capacity));
+    const waiting = [...parts.values()].filter((p) => !p.verdict).sort((x, y) => x.id - y.id);
+    waiting.forEach((p, place) => {
+        if (place >= q.capacity) return;            // finished, but still inside ESP32 A
+        if (!p.el) {
+            p.el = document.createElement('div');
+            p.el.className = 'part' + (p.id > 999 ? ' wide' : '');
+            p.el.innerHTML = '<i class="lid"></i><i class="side"></i><i class="face"></i>';
+            p.el.lastElementChild.textContent = p.id;
+            p.el.style.left = '9%';
+            $('parts').append(p.el);
+            p.el.getBoundingClientRect();           // so the browser animates from ESP32 A
+        }
+        p.el.style.left = `${62.5 - place * step}%`;
+    });
+    for (const p of parts.values()) {
+        if (!p.verdict || !p.el) continue;
+        const bad = p.verdict === 'FAIL';
+        p.el.classList.toggle('bad', bad);
+        p.el.style.left = bad ? '73.4%' : '82%';
+        if (bad) p.el.style.top = '212px';
+        setTimeout(() => { p.el.style.opacity = 0; }, 650);
     }
+}
 
-    function createTransportCell(transport) {
-        const td = document.createElement('td');
-        const span = document.createElement('span');
-        span.className = `transport-tag ${getTransportTagClass(transport)}`;
-        span.textContent = transport;
-        td.appendChild(span);
-        return td;
+/* One bar for each part, at most the last 40. A hatched bar is still growing: that part is waiting. */
+function drawBars() {
+    const target = status.batch.target;
+    const last = Math.min(target, Math.max(40, status.batch.produced + 1));
+    const list = [];
+    for (let id = Math.max(1, last - 39); id <= last; id++) {
+        const p = parts.get(id);
+        let ms = 0, kind = '', words = 'not made yet';
+        if (p && p.verdict) {
+            ms = p.waited || 0;
+            kind = p.verdict === 'PASS' ? 'good' : 'bad';
+            words = p.verdict === 'PASS' ? 'accepted' : 'rejected';
+        } else if (p) {
+            ms = p.madeAt ? Math.max(0, status.ts + (Date.now() - statusAt) - p.madeAt) : 0;
+            kind = 'waiting';
+            words = 'waiting';
+        } else if (id <= status.batch.inspected) {
+            kind = 'unknown';
+            words = 'inspected before this page was opened';
+        }
+        list.push({ id, ms, kind, words });
     }
+    const longest = Math.max(0, ...list.map((x) => x.ms));
+    $('longest').textContent = longest ? `longest ${(longest / 1000).toFixed(1)} s` : '';
+    $('bars').innerHTML = list.map((x) =>
+        `<div class="bar ${x.kind}" role="img" aria-label="Part ${x.id} ${x.words}" title="Part ${x.id}: ${x.words}${x.ms ? `, ${(x.ms / 1000).toFixed(2)} s` : ''}">` +
+        `<i style="height:${longest ? Math.round(x.ms / Math.max(longest, 500) * 140) : 0}px"></i>${list.length <= 20 || x.id % 5 === 0 ? x.id : '&nbsp;'}</div>`).join('');
+}
+let statusAt = Date.now();
+setInterval(() => {                                 // let the hatched bars grow between two messages
+    if (online && status && status.queue.depth && status.state === 'running') drawBars();
+}, 200);
 
-    function renderBenchmarkComparison() {
-        if (!elBmCompareBody) return;
-        elBmCompareBody.innerHTML = '';
+/* ------------------------------ sending commands ------------------------------ */
 
-        if (benchmarkRuns.length === 0) {
-            elBmCompareBody.innerHTML = '<tr class="bm-empty-row"><td colspan="7">Waiting for benchmark runs...</td></tr>';
-            if (elBmDeltaBar) elBmDeltaBar.classList.add('hidden');
-            return;
-        }
+/* Resolves when the command has completed. Gives false if it was rejected or failed. */
+function send(name, body = {}) {
+    return client.sendCommand('/api/v1/' + name, name, body)
+        .then((record) => record.promises.completed).then(() => true, () => false);
+}
 
-        const groups = new Map();
-        for (const run of benchmarkRuns) {
-            if (!groups.has(run.transport)) {
-                groups.set(run.transport, []);
-            }
-            groups.get(run.transport).push(run);
-        }
+const number = (id) => Number($(id).value);
 
-        const summaryByTransport = new Map();
-        for (const [transport, runs] of groups.entries()) {
-            const count = runs.length;
-            const meanAvg = runs.reduce((acc, r) => acc + r.avg_latency_ms, 0) / count;
-            const meanMax = runs.reduce((acc, r) => acc + r.max_latency_ms, 0) / count;
-            const meanJitter = runs.reduce((acc, r) => acc + r.jitter_ms, 0) / count;
-            const meanThroughput = runs.reduce((acc, r) => acc + r.throughput_pps, 0) / count;
-            const totalRetries = runs.reduce((acc, r) => acc + r.retries, 0);
-            const totalDropped = runs.reduce((acc, r) => acc + r.dropped, 0);
+function checkForm(onlyRule) {
+    const whole = (id, low, high) => Number.isInteger(number(id)) && $(id).value !== '' && number(id) >= low && number(id) <= high;
+    if (!whole('in-n', 1, 4294967295)) return 'N must be a whole number, 1 or more.';
+    if (!whole('in-k', 0, 4294967295)) return 'K must be a whole number, 0 or more.';
+    if (onlyRule) return '';
+    if (!whole('in-parts', 1, 10000)) return 'The number of parts must be between 1 and 10,000.';
+    if (!whole('in-cycle', 10, 60000)) return 'The cycle time must be between 10 and 60,000 ms.';
+    if (!whole('in-inspect', 10, 60000)) return 'The inspection time must be between 10 and 60,000 ms.';
+    return '';
+}
 
-            summaryByTransport.set(transport, {
-                count,
-                meanAvg,
-                meanMax,
-                meanJitter,
-                meanThroughput,
-                totalRetries,
-                totalDropped
-            });
+async function sendRule() {
+    return send('config/inspection', { N: number('in-n'), K: number('in-k') });
+}
 
-            const tr = document.createElement('tr');
-            tr.appendChild(createTransportCell(transport));
-            tr.appendChild(createCell(String(count), 'mono'));
-            tr.appendChild(createCell(meanAvg.toFixed(2), 'mono'));
-            tr.appendChild(createCell(meanMax.toFixed(2), 'mono'));
-            tr.appendChild(createCell(meanJitter.toFixed(2), 'mono'));
-            tr.appendChild(createCell(meanThroughput.toFixed(2), 'mono'));
-            tr.appendChild(createCell(`${totalRetries} / ${totalDropped}`, 'mono'));
-            elBmCompareBody.appendChild(tr);
-        }
+async function startBatch() {
+    const problem = checkForm(false);
+    $('form-error').textContent = problem;
+    if (problem) return;
+    if (status.mode === 'benchmark' && !await send('mode', { mode: 'production' })) return;
+    const rule = status.params;
+    if ((rule.N !== number('in-n') || rule.K !== number('in-k')) && !await sendRule()) return;
+    report = null;
+    await send('batch/start', { target_parts: number('in-parts'), cycle_time_ms: number('in-cycle'), inspect_time_ms: number('in-inspect') });
+}
 
-        // Display quick HTTP/WS vs. MQTT comparison summary when both transports are present
-        if (elBmDeltaBar) {
-            const transports = Array.from(summaryByTransport.keys());
-            const httpKey = transports.find(t => t.includes('HTTP') || t.includes('WS'));
-            const mqttKey = transports.find(t => t.includes('MQTT'));
-            if (httpKey && mqttKey) {
-                const h = summaryByTransport.get(httpKey);
-                const m = summaryByTransport.get(mqttKey);
-                const latDiff = h.meanAvg - m.meanAvg;
-                const latWinner = latDiff > 0 ? mqttKey : httpKey;
-                const tputWinner = m.meanThroughput >= h.meanThroughput ? mqttKey : httpKey;
-                elBmDeltaBar.textContent =
-                    `Comparison (${httpKey} vs ${mqttKey}): Lower mean latency → ${latWinner} ` +
-                    `(${Math.abs(latDiff).toFixed(2)} ms diff) • Higher throughput → ${tputWinner} ` +
-                    `(${Math.max(h.meanThroughput, m.meanThroughput).toFixed(2)} vs ${Math.min(h.meanThroughput, m.meanThroughput).toFixed(2)} pps)`;
-                elBmDeltaBar.classList.remove('hidden');
-            } else {
-                elBmDeltaBar.classList.add('hidden');
-            }
-        }
+$('btn-main').addEventListener('click', () => {
+    if (status.state === 'idle') startBatch();
+    else send({ running: 'batch/pause', paused: 'batch/resume', fault: 'fault/clear' }[status.state]);
+});
+$('btn-stop').addEventListener('click', () => send('batch/stop'));
+$('btn-rule').addEventListener('click', () => {
+    const problem = checkForm(true);
+    $('form-error').textContent = problem;
+    if (!problem) sendRule();
+});
+$('batch-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    if (status && online && status.state === 'idle') startBatch();
+});
+
+/* The three stages stay separate: delivered (it arrived), accepted (it is valid), completed (it is done). */
+function setCommand(id, name, stage, note = '') {
+    let row = commands.get(id);
+    if (!row) {
+        row = $('commands').insertRow(0);
+        for (let i = 0; i < 6; i++) row.insertCell();
+        row.cells[0].textContent = name;
+        row.cells[1].textContent = id;
+        commands.set(id, row);
+        if ($('commands').rows.length > 100) $('commands').deleteRow(100);
     }
-
-    function handleBenchmarkResult(msg) {
-        if (!elBenchmarkPanel || !msg) return;
-        elBenchmarkPanel.classList.remove('hidden');
-
-        const run = {
-            run: benchmarkRuns.length + 1,
-            transport: String(msg.transport || 'UNKNOWN').toUpperCase(),
-            target_parts: Number(msg.count ?? 0),
-            condition: `${msg.payload_bytes} B @ ${msg.requested_rate}/s (${msg.fault})`,
-            avg_latency_ms: Number(msg.avg_latency_ms ?? 0),
-            max_latency_ms: Number(msg.max_latency_ms ?? msg.p95_latency_ms ?? 0),
-            jitter_ms: Number(msg.jitter_ms ?? 0),
-            throughput_pps: Number(msg.throughput_pps ?? 0),
-            retries: Number(msg.retries ?? 0),
-            dropped: Number(msg.dropped ?? 0),
-            ts: msg.ts || Date.now()
-        };
-
-        benchmarkRuns.push(run);
-
-        if (elBmTransportBadge) elBmTransportBadge.textContent = `TRANSPORT: ${run.transport}`;
-        if (elBmAvgLatency) elBmAvgLatency.textContent = `${run.avg_latency_ms.toFixed(2)} ms`;
-        if (elBmMaxLatency) elBmMaxLatency.textContent = `${run.max_latency_ms.toFixed(2)} ms`;
-        if (elBmJitter) elBmJitter.textContent = `${run.jitter_ms.toFixed(2)} ms`;
-        if (elBmThroughput) elBmThroughput.textContent = `${run.throughput_pps.toFixed(2)} pps`;
-        if (elBmRetries) elBmRetries.textContent = `${run.retries} / ${run.dropped}`;
-        if (elBmSubtitle) {
-            elBmSubtitle.textContent = `${benchmarkRuns.length} run${benchmarkRuns.length === 1 ? '' : 's'} recorded • Last update ${new Date(run.ts).toLocaleTimeString()}`;
-        }
-
-        if (elBmTableBody) {
-            const emptyRow = elBmTableBody.querySelector('.bm-empty-row');
-            if (emptyRow) emptyRow.remove();
-
-            const tr = document.createElement('tr');
-            tr.appendChild(createCell(`#${run.run}`, 'mono'));
-            tr.appendChild(createTransportCell(run.transport));
-            tr.appendChild(createCell(String(run.target_parts), 'mono'));
-            tr.appendChild(createCell(run.condition, 'mono'));
-            tr.appendChild(createCell(run.avg_latency_ms.toFixed(2), 'mono'));
-            tr.appendChild(createCell(run.max_latency_ms.toFixed(2), 'mono'));
-            tr.appendChild(createCell(run.jitter_ms.toFixed(2), 'mono'));
-            tr.appendChild(createCell(run.throughput_pps.toFixed(2), 'mono'));
-            tr.appendChild(createCell(`${run.retries} / ${run.dropped}`, 'mono'));
-            elBmTableBody.appendChild(tr);
-        }
-
-        renderBenchmarkComparison();
-        if (btnExportBmCsv) btnExportBmCsv.disabled = false;
-
-        log(
-            `[BENCHMARK #${run.run}] ${run.transport} | avg=${run.avg_latency_ms.toFixed(2)}ms ` +
-            `max=${run.max_latency_ms.toFixed(2)}ms jitter=${run.jitter_ms.toFixed(2)}ms ` +
-            `tput=${run.throughput_pps.toFixed(2)}pps retries=${run.retries} dropped=${run.dropped}`,
-            '#38bdf8'
-        );
+    // The HTTP answer and the live events race each other, so "accepted" can arrive after "completed"
+    // (and "accepted" often comes twice, once from each)
+    if (stage === 'accepted' && row.cells[3].textContent) return;
+    if (stage === 'delivered' && row.cells[3].textContent || stage === 'accepted' && row.cells[4].textContent) {
+        row.cells[stage === 'delivered' ? 2 : 3].textContent ||= new Date().toLocaleTimeString();
+        return;
     }
+    const time = new Date().toLocaleTimeString();
+    const column = { delivered: 2, accepted: 3, completed: 4 }[stage];
+    if (column && !row.cells[column].textContent) row.cells[column].textContent = time;
+    if (note || stage === 'delivered') row.cells[5].textContent = note;
+    row.cells[5].classList.toggle('wrong', stage === 'rejected' || stage === 'failed');
+    $('last-command').textContent = `Last command, ${name}: ` + ({
+        created: 'sending', delivered: 'delivered', accepted: 'delivered and accepted', completed: 'delivered, accepted and completed',
+        rejected: 'delivered, but refused. ' + note, failed: 'failed. ' + note, retry: note,
+    }[stage]) + (/[.]$/.test(note) ? '' : '.');
+    if (stage !== 'created') addEvent(`${name} (${id}) ${stage}${note ? ': ' + note : ''}`, stage === 'rejected' || stage === 'failed');
+}
 
-    // --- Initialize & Bind OperatorClient ---
-    function initClient() {
-        if (client) {
-            client.disconnect();
-        }
+/* ------------------------------ benchmark page ------------------------------ */
 
-        const host = inputGwHost.value.trim() || 'localhost';
-        const port = parseInt(inputGwPort.value, 10) || 8080;
+const short = (ms) => ms.toFixed(ms < 10 ? 1 : 0);
+const NAMES = { serial: 'USB serial', tcp: 'TCP', udp: 'UDP', mqtt_qos0: 'MQTT QoS 0', mqtt_qos1: 'MQTT QoS 1', modbus: 'Modbus TCP' };
 
-        client = new OperatorClient({
-            host,
-            port,
-            timeoutMs: 500,
-            maxRetries: 3,
-            heartbeatTimeoutMs: 3000,
-            transport: document.getElementById('input-link').value,
-            mqtt: { username: 'operator', password: document.getElementById('input-mqtt-password').value }
-        });
+/* results/normal_summary.csv: average, slowest run (both ms) and answered within 1 s, over 18 runs of 500 messages */
+const SAVED = [['serial', 16.3, 27, 100], ['tcp', 19.5, 34, 100], ['modbus', 23, 38, 99.97], ['udp', 32.1, 164, 99.3], ['mqtt_qos1', 42.7, 92, 100], ['mqtt_qos0', 63.1, 166, 99.5]];
 
-        // 3-Stage Command Events
-        client.on('cmd_created', ({ cmd_id, cmd }) => {
-            addOrUpdateCmdRow(cmd_id, cmd, 'pending', 'Transmitting HTTP POST...');
-        });
-
-        client.on('cmd_delivered', ({ cmd_id, cmd, status, attempt }) => {
-            addOrUpdateCmdRow(cmd_id, cmd, 'delivered', `HTTP ${status} (attempt ${attempt})`);
-            log(`[1-DELIVERED] cmd_id=${cmd_id} (${cmd}) HTTP ${status}`, '#38bdf8');
-        });
-
-        client.on('cmd_accepted', ({ cmd_id, cmd, duplicate }) => {
-            const dupTag = duplicate ? ' [DUPLICATE SUPPRESSED]' : '';
-            addOrUpdateCmdRow(cmd_id, cmd, 'accepted', `Gateway validated${dupTag}`);
-            log(`[2-ACCEPTED] cmd_id=${cmd_id} (${cmd})${dupTag}`, '#22c55e');
-        });
-
-        client.on('cmd_completed', ({ cmd_id, cmd }) => {
-            addOrUpdateCmdRow(cmd_id, cmd, 'completed', 'Confirmed downstream');
-            log(`[3-COMPLETED] cmd_id=${cmd_id} (${cmd}) completed via WS`, '#d8b4fe');
-        });
-
-        client.on('cmd_rejected', ({ cmd_id, cmd, error }) => {
-            addOrUpdateCmdRow(cmd_id, cmd, 'rejected', `${error.code}: ${error.message}`);
-            log(`[REJECTED] cmd_id=${cmd_id} (${cmd}) -> ${error.code}: ${error.message}`, '#ef4444');
-        });
-
-        client.on('cmd_retry', ({ cmd_id, cmd, attempt, nextAttempt }) => {
-            addOrUpdateCmdRow(cmd_id, cmd, 'pending', `Timeout — retrying (${nextAttempt}/${client.maxRetries + 1})...`);
-            log(`[RETRY] cmd_id=${cmd_id} (${cmd}) attempt ${attempt} timed out -> try ${nextAttempt}`, '#f59e0b');
-        });
-
-        client.on('cmd_failed', ({ cmd_id, cmd, error, reason }) => {
-            const errMsg = error ? error.message : (reason || 'Command failed');
-            addOrUpdateCmdRow(cmd_id, cmd, 'failed', errMsg);
-            log(`[FAILED] cmd_id=${cmd_id} (${cmd}) -> ${errMsg}`, '#ef4444');
-        });
-
-        // WebSocket & Watchdog Events
-        client.on('ws_connected', async () => {
-            const link = client.getTransport() === 'mqtt' ? 'MQTT' : 'WS';
-            elWsBadge.textContent = `${link}: CONNECTED`;
-            elWsBadge.className = 'status-pill pill-ok';
-            elWatchdogBanner.classList.add('hidden');
-            log(`${link} connected`, '#22c55e');
-
-            try {
-                await client.getStatus();
-            } catch (_) { /* Initial WS status frame handles hydration */ }
-        });
-
-        client.on('ws_disconnected', () => {
-            elWsBadge.textContent = 'DISCONNECTED';
-            elWsBadge.className = 'status-pill pill-err';
-            log('Disconnected from the gateway — reconnecting...', '#ef4444');
-        });
-
-        client.on('heartbeat_timeout', ({ timeSinceLastMs }) => {
-            elHeartbeatBadge.textContent = `TELEMETRY STALE (${timeSinceLastMs} ms)`;
-            elHeartbeatBadge.className = 'status-pill pill-err';
-            elWatchdogText.textContent = `No telemetry received from Gateway for ${timeSinceLastMs} ms (> 3000 ms limit).`;
-            elWatchdogBanner.classList.remove('hidden');
-            log(`[WATCHDOG] Telemetry stale (${timeSinceLastMs} ms > 3000 ms)`, '#f59e0b');
-        });
-
-        // Live Telemetry Stream
-        client.on('status', (status) => {
-            elHeartbeatBadge.textContent = 'TELEMETRY: ACTIVE';
-            elHeartbeatBadge.className = 'status-pill pill-ok';
-            elWatchdogBanner.classList.add('hidden');
-
-            const state = status.state || 'idle';
-            const mode = status.mode || 'production';
-            const meta = STATE_META[state] || STATE_META.idle;
-
-            elGatewayState.textContent = state.toUpperCase();
-            elGatewayState.className = `state-badge state-${state}`;
-            elStateLed.className = `led-indicator ${meta.led}`;
-            elStateHint.textContent = meta.hint;
-
-            elModeBadge.textContent = `MODE: ${mode.toUpperCase()}`;
-            btnModeProd.classList.toggle('mode-active', mode === 'production');
-            btnModeBench.classList.toggle('mode-active', mode === 'benchmark');
-
-            if (mode === 'benchmark' && elBenchmarkPanel) {
-                elBenchmarkPanel.classList.remove('hidden');
-            }
-            if (status.transport && elBmTransportBadge) {
-                elBmTransportBadge.textContent = `TRANSPORT: ${String(status.transport).toUpperCase()}`;
-            }
-
-            if (state !== 'fault') {
-                elFaultBanner.classList.add('hidden');
-            }
-
-            if (status.batch) {
-                const { target, produced, queued, inspected, accepted, rejected } = status.batch;
-                elProduced.textContent = produced;
-                elQueued.textContent = queued;
-                elInspected.textContent = inspected;
-                elTarget.textContent = `/ ${target} INSPECTED`;
-                elAccepted.textContent = accepted;
-                elRejected.textContent = rejected;
-
-                const batchPct = target > 0 ? Math.min(100, (inspected / target) * 100) : 0;
-                elBatchBar.style.width = `${batchPct}%`;
-            }
-
-            if (status.queue) {
-                const { depth, capacity, blocked } = status.queue;
-                elQueueDepth.textContent = `${depth} / ${capacity}`;
-                elQueueCapLabel.textContent = `Cap: ${capacity}`;
-                const qPct = capacity > 0 ? Math.min(100, (depth / capacity) * 100) : 0;
-                elQueueBar.style.width = `${qPct}%`;
-
-                if (blocked) {
-                    elQueueBlocked.style.display = 'inline-block';
-                    elQueueBar.style.background = '#ef4444';
-                } else {
-                    elQueueBlocked.style.display = 'none';
-                    elQueueBar.style.background = '#38bdf8';
-                }
-            }
-
-            if (status.params) {
-                const { cycle_time_ms, inspect_time_ms, N, K } = status.params;
-                elConfirmedTimings.textContent = `Cycle: ${cycle_time_ms} ms | Inspect: ${inspect_time_ms} ms`;
-                elActiveRuleLabel.textContent = N === null ? 'not set yet' : `(part_id + ${K}) mod ${N} == 0`;
-            }
-
-            if (status.devices) {
-                updateDeviceCard(status.devices.esp32_a, elEspALed, elEspAStatus, elEspAHb, elEspAHbBar);
-                updateDeviceCard(status.devices.esp32_b, elEspBLed, elEspBStatus, elEspBHb, elEspBHbBar);
-            }
-
-            // State-Machine Button Interlocks
-            btnStart.disabled = (state !== 'idle');
-            btnPause.disabled = (state !== 'running');
-            btnResume.disabled = (state !== 'paused');
-            btnStop.disabled = (state !== 'running' && state !== 'paused');
-            btnClearFault.disabled = (state !== 'fault');
-            btnSetConfig.disabled = (state !== 'idle' && state !== 'paused');
-            btnModeProd.disabled = (state !== 'idle');
-            btnModeBench.disabled = (state !== 'idle');
-        });
-
-        client.on('part_event', (msg) => {
-            updatePartRow(msg);
-        });
-
-        client.on('batch_complete', (summary) => {
-            log(`=== BATCH COMPLETE === Target: ${summary.target}, Accepted: ${summary.accepted}, Rejected: ${summary.rejected}, Duration: ${summary.duration_ms} ms`, '#d8b4fe');
-            renderBatchReport(summary, 'Live Batch Completion Event');
-        });
-
-        client.on('fault', (fault) => {
-            elFaultCode.textContent = fault.code || 'FAULT';
-            elFaultDevice.textContent = fault.device || 'gateway';
-            elFaultMessage.textContent = fault.message || 'Fault condition triggered';
-            elFaultBanner.classList.remove('hidden');
-            log(`[SYSTEM FAULT] ${fault.code} (${fault.device}): ${fault.message}`, '#ef4444');
-        });
-
-        // Milestone 2: Benchmark Result Events (direct + fallback for unupdated client)
-        client.on('benchmark_result', (msg) => {
-            handleBenchmarkResult(msg);
-        });
-
-        client.on('unknown_message', (msg) => {
-            if (msg && msg.type === 'benchmark_result') {
-                handleBenchmarkResult(msg);
-            }
-        });
-
-        client.connect();
+function drawBenchmark() {
+    let rows = SAVED;
+    if (runs.length) {
+        const mean = (list, key) => list.reduce((sum, r) => sum + (r[key] || 0), 0) / list.length;
+        rows = Object.keys(NAMES).map((t) => [t, runs.filter((r) => r.transport === t)]).filter(([, list]) => list.length)
+            .map(([t, list]) => [t, mean(list, 'avg_latency_ms'), Math.max(...list.map((r) => r.avg_latency_ms || 0)), mean(list, 'success_pct')]);
+        rows.sort((x, y) => x[1] - y[1]);
     }
+    const wifi = rows.filter((r) => r[0] !== 'serial');
+    const best = wifi[0] || rows[0];
+    $('bm-headline').textContent = `${short(best[1])} ms on ${NAMES[best[0]]}`;
+    $('bm-detail').textContent = (wifi.length > 1 ? `The fastest of ${wifi.length} protocols over Wi-Fi. ` : 'The average round trip. ') +
+        (runs.length ? `From ${runs.length} run${runs.length > 1 ? 's' : ''} in this session.` : 'Saved results of 24 December, 500 messages in each run.');
+    const top = Math.max(1, ...rows.map((r) => r[2]));
+    $('columns').className = rows.length < 4 ? 'few' : '';
+    $('columns').innerHTML = rows.map(([t, avg, worst, ok]) => {
+        const solid = Math.round(avg / top * 320), extra = Math.round((worst - avg) / top * 320);
+        const answered = ok >= 100 ? '100' : ok.toFixed(ok > 99.9 ? 2 : 1);
+        return `<div class="column ${t === best[0] ? 'best' : ''}" role="img" aria-label="${NAMES[t]}: average ${avg.toFixed(1)} ms, slowest run ${worst.toFixed(0)} ms, ${answered}% answered">` +
+            `<small>slowest run ${short(worst)} ms</small><div class="extra" style="height:${extra}px"></div><div class="solid-part" style="height:${solid}px"></div>` +
+            `<b>${short(avg)} <span>ms</span></b><strong>${NAMES[t]}</strong>${answered}% answered</div>`;
+    }).join('');
+}
 
-    // --- Operator Command Button Handlers ---
-    btnConnect.addEventListener('click', () => initClient());
-    document.getElementById('input-link').addEventListener('change', () => initClient());
-    document.getElementById('input-mqtt-password').addEventListener('change', () => {
-        if (document.getElementById('input-link').value === 'mqtt') initClient();
-    });
+function drawBenchmarkStatus() {
+    const busy = status && (status.state === 'running' || status.state === 'paused' || status.state === 'fault');
+    const [m, r] = [number('bm-count'), number('bm-reps')];
+    const minutes = ($('bm-transport').value === 'all' ? 6 : 1) * 3 * r * (m / 10 + m / 50 + 1.4) / 60;
+    $('btn-bm').textContent = benchRunning ? 'Stop' : 'Start, ' + (minutes < 1 ? 'under 1 min' : `about ${Math.round(minutes)} min`);
+    $('btn-bm').disabled = !online || busy;
+    $('bm-status').textContent = benchRunning ? `Running, ${runs.length} runs received. ESP32 A cannot make parts until it has finished.`
+        : busy ? 'Finish or stop the batch first.' : '';
+}
 
-    // Start and stop a benchmark. The results come back as benchmark_result events.
-    document.getElementById('btn-bm-start').addEventListener('click', () => {
-        client.sendCommand('/api/v1/benchmark/start', 'benchmark/start', {
-            transport: document.getElementById('input-bm-transport').value,
-            fault: document.getElementById('input-bm-fault').value,
-            count: parseInt(document.getElementById('input-bm-count').value, 10),
-            repetitions: parseInt(document.getElementById('input-bm-repetitions').value, 10)
-        });
-    });
-    document.getElementById('btn-bm-stop').addEventListener('click', () => {
-        client.sendCommand('/api/v1/benchmark/stop', 'benchmark/stop');
-    });
-
-    btnStart.addEventListener('click', async () => {
-        showValidationError('');
-        const target_parts = parseInt(inputTargetParts.value, 10);
-        const cycle_time_ms = parseInt(inputCycleTime.value, 10);
-        const inspect_time_ms = parseInt(inputInspectTime.value, 10);
-
-        if (isNaN(target_parts) || target_parts < 1 || target_parts > 10000) {
-            showValidationError('target_parts must be between 1 and 10,000.');
-            return;
-        }
-        if (isNaN(cycle_time_ms) || cycle_time_ms < 10 || cycle_time_ms > 60000) {
-            showValidationError('cycle_time_ms must be between 10 and 60,000 ms.');
-            return;
-        }
-        if (isNaN(inspect_time_ms) || inspect_time_ms < 10 || inspect_time_ms > 60000) {
-            showValidationError('inspect_time_ms must be between 10 and 60,000 ms.');
-            return;
-        }
-
-        elReportPanel.classList.add('hidden');
-        await client.startBatch({ target_parts, cycle_time_ms, inspect_time_ms });
-    });
-
-    btnPause.addEventListener('click', async () => {
-        await client.pauseBatch();
-    });
-
-    btnResume.addEventListener('click', async () => {
-        await client.resumeBatch();
-    });
-
-    btnStop.addEventListener('click', async () => {
-        await client.stopBatch();
-    });
-
-    btnClearFault.addEventListener('click', async () => {
-        await client.clearFault();
-    });
-
-    btnBannerClearFault.addEventListener('click', async () => {
-        await client.clearFault();
-    });
-
-    btnSetConfig.addEventListener('click', async () => {
-        showValidationError('');
-        const N = parseInt(inputRuleN.value, 10);
-        const K = parseInt(inputRuleK.value, 10);
-
-        if (isNaN(N) || N < 1) {
-            showValidationError('Modulus N must be an integer >= 1.');
-            return;
-        }
-        if (isNaN(K) || K < 0) {
-            showValidationError('Offset K must be an integer >= 0.');
-            return;
-        }
-
-        await client.setInspectionConfig({ N, K });
-    });
-
-    btnModeProd.addEventListener('click', async () => {
-        await client.setMode({ mode: 'production' });
-    });
-
-    btnModeBench.addEventListener('click', async () => {
-        await client.setMode({ mode: 'benchmark' });
-    });
-
-    btnFetchReport.addEventListener('click', async () => {
-        try {
-            const report = await client.getBatchReport();
-            renderBatchReport(report, 'Fetched via GET /api/v1/batch/report');
-            if (report && report.benchmark) {
-                handleBenchmarkResult(report.benchmark);
-            } else if (report && report.avg_latency_ms !== undefined) {
-                handleBenchmarkResult(report);
-            }
-        } catch (err) {
-            log(`Failed to fetch batch report: ${err.message}`, '#ef4444');
-        }
-    });
-
-    if (btnToggleBenchPanel) {
-        btnToggleBenchPanel.addEventListener('click', () => {
-            if (elBenchmarkPanel) {
-                elBenchmarkPanel.classList.toggle('hidden');
-            }
-        });
+function onBenchmarkResult(m) {
+    benchRunning = true;
+    runs.push(m);
+    const row = $('bm-rows').insertRow(0);
+    const ms = (v) => v === null || v === undefined ? '' : Number(v).toFixed(1) + ' ms';
+    for (const text of [runs.length, NAMES[m.transport] || m.transport, `${m.payload_bytes} bytes`, `${m.requested_rate} per s`, m.fault,
+        ms(m.avg_latency_ms), ms(m.max_latency_ms), ms(m.jitter_ms), `${m.success_pct}%`, m.dropped, m.recovery_s ? m.recovery_s + ' s' : '']) {
+        row.insertCell().textContent = text;
     }
+    $('bm-runs').hidden = false;
+    addEvent(`Benchmark run ${runs.length}: ${NAMES[m.transport] || m.transport}, average ${ms(m.avg_latency_ms)}, ${m.dropped} dropped`);
+    drawBenchmark();
+    drawBenchmarkStatus();
+}
 
-    if (btnCloseBm) {
-        btnCloseBm.addEventListener('click', () => {
-            if (elBenchmarkPanel) {
-                elBenchmarkPanel.classList.add('hidden');
-            }
-        });
-    }
+$('bm-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (benchRunning) { send('benchmark/stop'); return; }
+    if (status.mode !== 'benchmark' && !await send('mode', { mode: 'benchmark' })) return;
+    runs.length = 0;
+    $('bm-rows').innerHTML = '';
+    send('benchmark/start', { transport: $('bm-transport').value, fault: $('bm-fault').value, count: number('bm-count'), repetitions: number('bm-reps') });
+});
+$('bm-form').addEventListener('input', drawBenchmarkStatus);
 
-    if (btnClearBm) {
-        btnClearBm.addEventListener('click', () => {
-            benchmarkRuns.length = 0;
-            if (elBmTableBody) {
-                elBmTableBody.innerHTML = '<tr class="bm-empty-row"><td colspan="9">No benchmark runs recorded yet.</td></tr>';
-            }
-            if (elBmAvgLatency) elBmAvgLatency.textContent = '-- ms';
-            if (elBmMaxLatency) elBmMaxLatency.textContent = '-- ms';
-            if (elBmJitter) elBmJitter.textContent = '-- ms';
-            if (elBmThroughput) elBmThroughput.textContent = '-- pps';
-            if (elBmRetries) elBmRetries.textContent = '0 / 0';
-            if (elBmSubtitle) elBmSubtitle.textContent = 'Transport performance & HTTP/WS vs. MQTT comparison';
-            if (btnExportBmCsv) btnExportBmCsv.disabled = true;
-            renderBenchmarkComparison();
-        });
-    }
+/* ------------------------------ log page ------------------------------ */
 
-    if (btnExportBmCsv) {
-        btnExportBmCsv.addEventListener('click', () => {
-            if (benchmarkRuns.length === 0) return;
-            const headers = [
-                'run',
-                'transport',
-                'target_parts',
-                'condition',
-                'avg_latency_ms',
-                'max_latency_ms',
-                'jitter_ms',
-                'throughput_pps',
-                'retries',
-                'dropped',
-                'timestamp_iso'
-            ];
-            const rows = benchmarkRuns.map(r => [
-                r.run,
-                `"${String(r.transport).replace(/"/g, '""')}"`,
-                r.target_parts,
-                `"${r.condition}"`,
-                r.avg_latency_ms.toFixed(2),
-                r.max_latency_ms.toFixed(2),
-                r.jitter_ms.toFixed(2),
-                r.throughput_pps.toFixed(2),
-                r.retries,
-                r.dropped,
-                new Date(r.ts).toISOString()
-            ].join(','));
-            const blob = new Blob([[headers.join(','), ...rows].join('\n')], { type: 'text/csv;charset=utf-8;' });
-            const url = URL.createObjectURL(blob);
-            const a = document.createElement('a');
-            a.href = url;
-            a.download = `mct431_benchmark_${Date.now()}.csv`;
-            a.click();
-            URL.revokeObjectURL(url);
-        });
-    }
+function addEvent(text, wrong = false) {
+    const li = document.createElement('li');
+    li.innerHTML = `<time>${new Date().toLocaleTimeString()}</time>`;
+    li.append(text);
+    li.classList.toggle('wrong', wrong);
+    $('events').prepend(li);
+    if ($('events').children.length > 500) $('events').lastElementChild.remove();
+}
 
-    btnCloseReport.addEventListener('click', () => {
-        elReportPanel.classList.add('hidden');
+function showDevices() {
+    $('devices').textContent = Object.entries({ 'ESP32 A': status.devices.esp32_a, 'ESP32 B': status.devices.esp32_b }).map(([name, d]) =>
+        d.connected ? `${name} is connected, last heartbeat ${(d.heartbeat_age_ms / 1000).toFixed(1)} s ago.` : `${name} is not connected.`).join(' ') +
+        (status.params.N ? ` The rule in use: reject when (part number + ${status.params.K}) divides by ${status.params.N}.` : ' No rule has been sent yet.');
+}
+
+function download(name, header, rows) {
+    const text = [header, ...rows].map((r) => r.join(',')).join('\n');
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([text], { type: 'text/csv' }));
+    a.download = name;
+    a.click();
+}
+$('btn-parts-csv').addEventListener('click', () => download('parts.csv', ['part_id', 'job_id', 'verdict', 'made_to_inspected_ms', 'time'], partLog));
+$('btn-bm-csv').addEventListener('click', () => {   // the column names tools/plot_benchmarks.py reads
+    const cols = ['transport', 'repetition', 'payload_bytes', 'requested_rate', 'achieved_rate', 'fault', 'count', 'avg_latency_ms', 'median_latency_ms',
+        'p95_latency_ms', 'max_latency_ms', 'stdev_ms', 'jitter_ms', 'goodput_bytes_s', 'throughput_pps', 'success_pct', 'dropped', 'corrupted', 'duplicates',
+        'out_of_order', 'late', 'recovery_s', 'modbus_transactions'];
+    download('benchmark.csv', cols, runs.map((r) => cols.map((c) => r[c] ?? '')));
+});
+
+/* ------------------------------ connection and pages ------------------------------ */
+
+function setOnline(value) {
+    online = value;
+    const mqtt = client.getTransport() === 'mqtt';
+    $('link-text').textContent = !value ? 'Not connected' : mqtt ? 'Connected by MQTT as operator' : 'Connected by HTTP and WebSocket';
+    if (status) { draw(); return; }
+    $('headline').textContent = value ? 'Connected' : 'No connection';
+    $('detail').textContent = value ? 'Waiting for the first status'
+        : mqtt ? 'The broker did not let us in. Check the password on the Log page.' : 'The gateway is not answering. Is it running?';
+}
+
+function connect() {
+    if (client) client.disconnect();
+    client = new OperatorClient({
+        host: $('host').value.trim() || 'localhost', port: number('port') || 8081, transport: $('link').value,
+        timeoutMs: 500, maxRetries: 3, heartbeatTimeoutMs: 3000,
+        mqtt: { username: 'operator', password: $('password').value },
     });
+    const mine = client;                            // ignore late events of a client we have replaced
+    const on = (event, handler) => mine.on(event, (data) => { if (client === mine) handler(data); });
 
-    btnExportCsv.addEventListener('click', () => {
-        if (partHistory.length === 0) {
-            log('No completed part verdicts in current session to export.', '#f59e0b');
-            return;
+    on('ws_connected', () => { setOnline(true); addEvent('Connected to the gateway'); });
+    on('ws_disconnected', () => { if (online) addEvent('Connection to the gateway lost', true); setOnline(false); });
+    on('ws_error', () => setOnline(false));
+    on('heartbeat_timeout', () => setOnline(false));
+    on('status', (s) => { statusAt = Date.now(); if (!online) setOnline(true); showStatus(s); });
+    on('part_event', (m) => { if (status) onPart(m); });
+    on('batch_complete', (m) => { report = m; addEvent(`Batch complete: ${m.accepted} accepted, ${m.rejected} rejected`); draw(); });
+    on('fault', (m) => { faultText = faultWords(m); addEvent(`Fault ${m.code} (${m.device}): ${m.message}`, true); draw(); });
+    on('benchmark_result', onBenchmarkResult);
+
+    on('cmd_created', (c) => setCommand(c.cmd_id, c.cmd, 'created'));
+    on('cmd_delivered', (c) => setCommand(c.cmd_id, c.cmd, 'delivered', c.attempt > 1 ? `try ${c.attempt}` : ''));
+    on('cmd_accepted', (c) => setCommand(c.cmd_id, c.cmd, 'accepted', c.duplicate ? 'a repeat, not run twice' : ''));
+    on('cmd_completed', (c) => setCommand(c.cmd_id, c.cmd, 'completed'));
+    on('cmd_rejected', (c) => setCommand(c.cmd_id, c.cmd, 'rejected', c.error.message));
+    on('cmd_failed', (c) => setCommand(c.cmd_id, c.cmd, 'failed', c.error ? c.error.message : 'no answer'));
+    on('cmd_retry', (c) => setCommand(c.cmd_id, c.cmd, 'retry', `no answer, try ${c.nextAttempt}`));
+    on('cmd_event', (c) => {                        // also sent for commands of other operators
+        if (c.cmd === 'benchmark/start') benchRunning = c.stage === 'accepted' || (benchRunning && c.stage === 'delivered');
+        if (status) draw();
+    });
+    client.connect();
+}
+
+function faultWords(m) {
+    const board = { esp32_a: 'ESP32 A', esp32_b: 'ESP32 B' }[m.device] || 'The gateway';
+    if (m.code === 'HEARTBEAT_LOST' || m.code === 'RETRIES_EXHAUSTED') {
+        return `${board} stopped answering. Check its ${m.device === 'esp32_a' ? 'USB cable' : 'power and Wi-Fi'}.`;
+    }
+    return `${board}: ${m.message}`;
+}
+
+$('link-form').addEventListener('submit', (e) => { e.preventDefault(); status = null; clearParts(); connect(); });
+
+for (const button of document.querySelectorAll('nav button')) {
+    button.addEventListener('click', () => {
+        for (const b of document.querySelectorAll('nav button')) {
+            if (b === button) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
+            $('page-' + b.dataset.page).hidden = b !== button;
         }
-        const header = 'part_id,job_id,verdict,timestamp_iso\n';
-        const rows = partHistory.map(p => `${p.part_id},${p.job_id},${p.verdict},${new Date(p.ts).toISOString()}`).join('\n');
-        const blob = new Blob([header + rows], { type: 'text/csv' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `line01_batch_verdicts_${Date.now()}.csv`;
-        a.click();
-        URL.revokeObjectURL(url);
     });
+}
 
-    document.getElementById('btn-clear-cmds').addEventListener('click', () => {
-        tableCmdsBody.innerHTML = '';
-        activeCommandRows.clear();
-    });
-
-    document.getElementById('btn-clear-parts').addEventListener('click', () => {
-        tablePartsBody.innerHTML = '';
-        activePartRows.clear();
-        partHistory.length = 0;
-    });
-
-    document.getElementById('btn-clear-log').addEventListener('click', () => {
-        logBox.innerHTML = '';
-    });
-
-    // Boot initial connection
-    initClient();
-});
+$('host').value = window.location.hostname || 'localhost';
+$('port').value = window.location.port || 8081;
+drawBenchmark();
+connect();
