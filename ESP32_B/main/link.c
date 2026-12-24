@@ -34,6 +34,8 @@ static int         s_sock = -1;                 /* -1 = not connected */
 static bool        s_broken;                    /* a send failed */
 static transport_t s_transport = TRANSPORT_NONE;
 static int         s_tcp_failures = 0;
+static bool        s_tcp_encrypt = (BONUS_ENCRYPT_ENABLE != 0);
+static bool        s_tcp_got_rx = false;
 static uint8_t     s_rx[4 + STATION_MAX_BODY];  /* received bytes that are not a whole message yet */
 static size_t      s_rx_len;
 
@@ -70,7 +72,7 @@ static void link_tx(const uint8_t *body, size_t len, void *ctx)
     size_t wire_len = len;
 
 #if defined(ESP_PLATFORM) && BONUS_ENCRYPT_ENABLE
-    if (bonus_crypto_ready()) {
+    if (s_tcp_encrypt && bonus_crypto_ready()) {
         wire_len = bonus_crypto_encrypt(body, len, wire + 4, STATION_MAX_BODY);
         if (wire_len == 0) {
             s_broken = true;
@@ -218,17 +220,19 @@ static bool handle_received(station_t *st)
         }
 
 #if defined(ESP_PLATFORM) && BONUS_ENCRYPT_ENABLE
-        if (bonus_crypto_ready()) {
+        if (s_tcp_encrypt && bonus_crypto_ready()) {
             uint8_t plain[STATION_MAX_BODY];
             size_t plen = bonus_crypto_decrypt(s_rx + 4, len, plain, sizeof(plain));
             if (plen == 0) {
                 net_say("[CRYPTO] Rejected unencrypted or tampered TCP frame (%u bytes)", (unsigned)len);
             } else {
+                s_tcp_got_rx = true;
                 dispatch_incoming(st, plain, plen, now_ms());
             }
         } else
 #endif
         {
+            s_tcp_got_rx = true;
             dispatch_incoming(st, s_rx + 4, len, now_ms());
         }
 
@@ -277,10 +281,11 @@ void link_step(station_t *st)
                 if (s_sock >= 0) {
                     s_transport = TRANSPORT_TCP;
                     s_tcp_failures = 0;
+                    s_tcp_got_rx = false;
                     s_broken = false;
                     s_rx_len = 0;
                     net_say("Connected via LAN TCP %s:%u (%s)", s_ip, (unsigned)s_port,
-                            BONUS_ENCRYPT_ENABLE ? "AES-256-GCM encrypted" : "plaintext");
+                            (BONUS_ENCRYPT_ENABLE && s_tcp_encrypt) ? "AES-256-GCM encrypted" : "plaintext M1/M2 fallback");
                     bonus_sleep_note_online(now_ms());
                     bonus_sleep_note_activity(now_ms());
                     station_on_connect(st, now_ms());
@@ -345,9 +350,24 @@ void link_step(station_t *st)
 
     if (!ok || s_broken || st->drop_request || !net_ready()) {
         if (s_transport == TRANSPORT_TCP) {
+#if defined(ESP_PLATFORM) && BONUS_ENCRYPT_ENABLE
+            if (s_tcp_encrypt && !s_tcp_got_rx) {
+                /* Gateway accepted TCP but did not answer encrypted HELLO: try M1/M2 plaintext next */
+                s_tcp_encrypt = false;
+                s_tcp_failures = 0;
+                net_say("[CRYPTO] No encrypted reply from gateway; retrying in plaintext M1/M2 mode");
+            } else {
+                s_tcp_encrypt = true;           /* always prefer AES-256-GCM on fresh reconnects */
+                if (!s_tcp_got_rx) {
+                    s_tcp_failures++;
+                }
+            }
+#else
             s_tcp_failures++;
+#endif
         } else {
             s_tcp_failures = 0;
+            s_tcp_encrypt = (BONUS_ENCRYPT_ENABLE != 0);
         }
         drop_link(st);
     }
