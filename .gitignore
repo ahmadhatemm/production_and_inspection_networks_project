@@ -14,6 +14,7 @@ gateway/mosquitto/mosquitto.log
 # ESP-IDF generated build files
 build/
 managed_components/
+.arduino_build/
 
 # Runtime logs
 *.log

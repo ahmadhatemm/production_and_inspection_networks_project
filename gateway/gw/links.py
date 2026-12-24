@@ -122,9 +122,10 @@ class BServer:
 
     def __init__(self, host: str, port: int, max_body: int,
                  on_message: Callable[[bytes], None], on_closed: Callable[[], None],
-                 log: Callable[[str, str], None]) -> None:
+                 log: Callable[[str, str], None], cipher=None) -> None:
         self.host, self.port, self.max_body = host, port, max_body
         self.on_message, self.on_closed, self.log = on_message, on_closed, log
+        self.cipher = cipher
         self.writer: Optional[asyncio.StreamWriter] = None
         self.gen = 0
         self.peer_ip = ""                       # where ESP32 B connected from, used by the benchmark
@@ -149,7 +150,8 @@ class BServer:
         if not self.connected():
             return False
         try:
-            self.writer.write(frame_encode(body, self.max_body))
+            wire = self.cipher.encrypt(body) if self.cipher is not None else body
+            self.writer.write(frame_encode(wire, self.max_body))
             return True
         except Exception as e:
             self.log("SYS", f"write to ESP32 B failed: {e}")
@@ -204,6 +206,12 @@ class BServer:
                 for body in bodies:
                     if gen != self.gen:
                         return
+                    if self.cipher is not None:
+                        try:
+                            body = self.cipher.decrypt(body)
+                        except Exception as e:
+                            self.log("CRYPTO", f"rejected frame from {peer}: {e}")
+                            continue
                     self.on_message(body)
         except (ConnectionError, OSError) as e:
             self.log("SYS", f"TCP error: {e}")

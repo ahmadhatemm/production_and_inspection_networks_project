@@ -65,6 +65,76 @@ def build_app(gw: "Gateway", ui_dir: Optional[str] = None) -> web.Application:
         code, out = gw.engine.get_report()
         return reply(code, out)
 
+    async def ota_firmware(request: web.Request) -> web.Response:
+        if gw.ota_bin_bytes is None:
+            return reply(404, {"ok": False, "error": "no OTA firmware staged on gateway"})
+        return web.Response(
+            status=200,
+            body=gw.ota_bin_bytes,
+            content_type="application/octet-stream",
+            headers={"X-Firmware-SHA256": gw.ota_bin_sha256},
+        )
+
+    async def ota_upload(request: web.Request) -> web.Response:
+        data = await request.read()
+        if len(data) < 1024:
+            return reply(400, {"ok": False, "error": "firmware binary too small"})
+        gw.set_ota_bytes(data)
+        gw.log("SYS", f"OTA firmware uploaded ({len(data)} bytes, sha256={gw.ota_bin_sha256[:16]}...)")
+        return reply(200, {"ok": True, "size": len(data), "sha256": gw.ota_bin_sha256})
+
+    async def ota_update(request: web.Request) -> web.Response:
+        raw = await request.read()
+        try:
+            body = json.loads(raw.decode("utf-8")) if raw else {}
+        except Exception:
+            return reply(400, {"ok": False, "error": "invalid JSON"})
+        url = body.get("url")
+        version = str(body.get("version") or "ota")
+        sha256 = str(body.get("sha256") or "")
+        if not url:
+            if gw.ota_bin_bytes is None:
+                return reply(400, {"ok": False, "error": "no url provided and no firmware staged"})
+            host = request.host
+            url = f"http://{host}/ota/firmware.bin"
+            sha256 = gw.ota_bin_sha256
+        msg = {"type": "OTA_UPDATE", "url": url, "version": version}
+        if sha256:
+            msg["sha256"] = sha256
+        payload = dumps(msg).encode("utf-8")
+        if not gw.send_b(payload):
+            return reply(503, {"ok": False, "error": "ESP32 B is not connected"})
+        gw.ota_status = {"status": "triggered", "version": version, "url": url}
+        gw.log("B-TX", f"OTA_UPDATE version={version} url={url}")
+        return reply(200, {"ok": True, "sent": msg, "transport": gw.b_transport})
+
+    async def ota_status(request: web.Request) -> web.Response:
+        return reply(200, {
+            "connected": gw.engine.b.connected,
+            "fw": gw.engine.b_fw,
+            "wake_count": gw.engine.b_wake_count,
+            "transport": gw.b_transport,
+            "encrypted": gw.cfg.encrypt_b or (gw.b_transport == "relay"),
+            "relay_connected": gw.relay.connected() if gw.relay is not None else False,
+            "ota_staged_bytes": len(gw.ota_bin_bytes) if gw.ota_bin_bytes else 0,
+            "ota_status": gw.ota_status,
+            "last_sleep": gw.last_sleep,
+        })
+
+    async def trigger_sleep(request: web.Request) -> web.Response:
+        raw = await request.read()
+        try:
+            body = json.loads(raw.decode("utf-8")) if raw else {}
+        except Exception:
+            return reply(400, {"ok": False, "error": "invalid JSON"})
+        reason = str(body.get("reason") or "sensor_fault")
+        sleep_s = int(body.get("sleep_s", 8))
+        msg = {"type": "FAULT_SLEEP", "reason": reason, "sleep_s": max(2, min(sleep_s, 300))}
+        if not gw.send_b(dumps(msg).encode("utf-8")):
+            return reply(503, {"ok": False, "error": "ESP32 B is not connected"})
+        gw.log("B-TX", f"FAULT_SLEEP reason={reason} sleep_s={msg['sleep_s']}")
+        return reply(200, {"ok": True, "sent": msg})
+
     async def websocket(request: web.Request) -> web.WebSocketResponse:
         ws = web.WebSocketResponse(heartbeat=15)
         await ws.prepare(request)
@@ -107,6 +177,11 @@ def build_app(gw: "Gateway", ui_dir: Optional[str] = None) -> web.Application:
         app.router.add_post("/api/v1/" + name, make_handler(name))
     app.router.add_get("/api/v1/status", status)
     app.router.add_get("/api/v1/batch/report", report)
+    app.router.add_get("/ota/firmware.bin", ota_firmware)
+    app.router.add_post("/api/v1/ota/upload", ota_upload)
+    app.router.add_post("/api/v1/ota/update", ota_update)
+    app.router.add_get("/api/v1/ota/status", ota_status)
+    app.router.add_post("/api/v1/esp32b/sleep", trigger_sleep)
     app.router.add_get("/ws", websocket)
 
     if ui_dir:

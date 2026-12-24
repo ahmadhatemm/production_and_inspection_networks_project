@@ -9,6 +9,9 @@
 /* ---- Network ------------------------------------------------------------- */
 /* Your real values go in secrets.h, which git ignores, so they never reach GitHub.
  * Copy secrets.example.h to secrets.h and edit it. */
+#if __has_include("build_overrides.h")
+#include "build_overrides.h"
+#endif
 #if __has_include("secrets.h")
 #include "secrets.h"
 #endif
@@ -36,7 +39,50 @@
 
 /* ---- Identity (contract: HELLO) ----------------------------------------- */
 #define DEVICE_NAME      "esp32_b"
+#ifndef FW_VERSION
 #define FW_VERSION       "1.0.0"
+#endif
+
+/* ---- Bonuses (Encryption, Cloud Relay, Deep Sleep, Wireless OTA) -------- */
+#ifndef BONUS_ENCRYPT_ENABLE
+#define BONUS_ENCRYPT_ENABLE     1      /* Bonus 3: AES-256-GCM on TCP :5000 & Relay       */
+#endif
+#ifndef BONUS_AES_KEY_HEX
+#define BONUS_AES_KEY_HEX        "4d43543433315f424f4e55535f4145533235365f47434d5f4b45595f32303236"
+#endif
+
+#ifndef BONUS_RELAY_ENABLE
+#define BONUS_RELAY_ENABLE       1      /* Bonus 2: Cross-network MQTTS TLS cloud relay    */
+#endif
+#ifndef BONUS_RELAY_FORCE
+#define BONUS_RELAY_FORCE        0      /* 1 = force Cloud Relay even when LAN is up       */
+#endif
+#ifndef RELAY_BROKER_URI
+#define RELAY_BROKER_URI         "mqtts://broker.hivemq.com:8883"
+#endif
+#ifndef RELAY_CHANNEL
+#define RELAY_CHANNEL            "mct431-yousef-demo"
+#endif
+#ifndef RELAY_FALLBACK_TRIES
+#define RELAY_FALLBACK_TRIES     2      /* switch to Cloud Relay after N failed LAN tries  */
+#endif
+
+#ifndef BONUS_SLEEP_ENABLE
+#define BONUS_SLEEP_ENABLE       1      /* Bonus 1: Auto Deep Sleep on fault/drop/idle     */
+#endif
+#ifndef SLEEP_NET_DROP_MS
+#define SLEEP_NET_DROP_MS        40000  /* enter Deep Sleep after 40s offline              */
+#endif
+#ifndef SLEEP_IDLE_MS
+#define SLEEP_IDLE_MS            90000  /* enter Deep Sleep after 90s idle (0 = disabled)  */
+#endif
+#ifndef SLEEP_WAKE_SECONDS
+#define SLEEP_WAKE_SECONDS       10     /* Deep Sleep duration before timer wake-up        */
+#endif
+
+#ifndef BONUS_OTA_ENABLE
+#define BONUS_OTA_ENABLE         1      /* Bonus 4: Wireless OTA firmware updates          */
+#endif
 
 /* ---- Reliability (contract) --------------------------------------------- */
 #define STATION_ACK_TIMEOUT_MS   500    /* wait this long for the gateway's ACK            */

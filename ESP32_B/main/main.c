@@ -1,18 +1,11 @@
 /*
- * MCT 431 project, ESP32 B: the inspection station.
+ * MCT 431 project, ESP32 B: the inspection station (+ Milestone 2 Benchmarks & Bonuses 1-4).
  *
- * Link to the gateway: Wi-Fi (station mode) and a TCP connection to the gateway's
- * port 5000, messages in 4-byte length-prefix frames, compact JSON inside.
- *
- * This file is the only part that needs ESP-IDF: Wi-Fi start-up, the clock, the
- * LED, and the evidence log on the serial console. The connection handling is in
- * link.c and the protocol rules and the inspection logic are in station.c.
- *
- * Unlike ESP32 A, this board's USB serial port is free, so it carries a readable
- * log of every message (direction, content, and what the station decided). Open
- * "ESP-IDF: Monitor Device" to watch it.
- *
- * Benchmark mode (Milestone 2) runs beside this in its own tasks: bench_net.c and bench_mqtt.c.
+ * Bonuses integrated:
+ *   1. Automatic Idle / Deep Sleep Mode (bonus_sleep.c)
+ *   2. Cross-network Cloud Relay over MQTTS TLS (bonus_relay.c)
+ *   3. End-to-End AES-256-GCM Payload Encryption (bonus_crypto.c)
+ *   4. Over-The-Air (OTA) Wireless Firmware Updates (bonus_ota.c)
  *
  * Before building, copy secrets.example.h to secrets.h and fill it in.
  */
@@ -33,6 +26,10 @@
 #include "nvs_flash.h"
 
 #include "bench.h"
+#include "bonus_crypto.h"
+#include "bonus_ota.h"
+#include "bonus_relay.h"
+#include "bonus_sleep.h"
 #include "config.h"
 #include "link.h"
 #include "station.h"
@@ -49,17 +46,15 @@ uint32_t now_ms(void)
 
 /* ---- evidence log ----------------------------------------------------- */
 
-/* One line per message or decision: time since boot in ms, direction, content. */
 static void log_cb(const char *tag, const char *text, size_t len, void *ctx)
 {
     (void)ctx;
     printf("[%10lu ms] %-3s %.*s\n", (unsigned long)now_ms(), tag, (int)len, text);
 }
 
-/* Progress lines (Wi-Fi and connection), tagged NET, in the same format as the evidence log. */
 void net_say(const char *fmt, ...)
 {
-    char line[128];
+    char line[192];
     va_list ap;
 
     va_start(ap, fmt);
@@ -79,13 +74,18 @@ static void led_setup(void)
 #endif
 }
 
-/* off = no connection to the gateway, steady on = connected and idle, fast blink = inspecting */
+/* off = disconnected, steady on = connected & idle, fast blink = inspecting/OTA */
 static void led_update(void)
 {
 #if LED_GPIO >= 0
     station_state_t state = station_state(&s_station);
-    bool on = state == STATION_IDLE || (state == STATION_INSPECTING && (now_ms() / 100) % 2 == 0);
+    bool on = false;
 
+    if (bonus_ota_in_progress()) {
+        on = ((now_ms() / 60u) % 2u) == 0u;
+    } else {
+        on = (state == STATION_IDLE) || (state == STATION_INSPECTING && (now_ms() / 100u) % 2u == 0u);
+    }
     gpio_set_level((gpio_num_t)LED_GPIO, on);
 #endif
 }
@@ -106,14 +106,15 @@ static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
         const wifi_event_sta_disconnected_t *d = (const wifi_event_sta_disconnected_t *)data;
 
-        s_ip_ready = false;             /* link.c notices, closes the TCP connection and waits */
+        s_ip_ready = false;
         net_say("Wi-Fi not connected to \"%s\" (reason %d), retrying", WIFI_SSID, (int)d->reason);
-        esp_wifi_connect();             /* and keep trying to rejoin the network */
+        esp_wifi_connect();
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
         const ip_event_got_ip_t *e = (const ip_event_got_ip_t *)data;
 
         s_ip_ready = true;
         net_say("Wi-Fi joined, board IP " IPSTR ", router " IPSTR, IP2STR(&e->ip_info.ip), IP2STR(&e->ip_info.gw));
+        bonus_relay_start();            /* start MQTTS TLS relay once IP & DNS are ready */
     }
 }
 
@@ -121,7 +122,7 @@ static void wifi_start(void)
 {
     wifi_init_config_t init = WIFI_INIT_CONFIG_DEFAULT();
     wifi_config_t wc;
-    esp_err_t e = nvs_flash_init();      /* the Wi-Fi driver keeps its calibration data here */
+    esp_err_t e = nvs_flash_init();
 
     if (e == ESP_ERR_NVS_NO_FREE_PAGES || e == ESP_ERR_NVS_NEW_VERSION_FOUND) {
         ESP_ERROR_CHECK(nvs_flash_erase());
@@ -129,9 +130,17 @@ static void wifi_start(void)
     }
     ESP_ERROR_CHECK(e);
 
-    ESP_ERROR_CHECK(esp_netif_init());
-    ESP_ERROR_CHECK(esp_event_loop_create_default());
-    esp_netif_create_default_wifi_sta();
+    e = esp_netif_init();
+    if (e != ESP_OK && e != ESP_ERR_INVALID_STATE) {
+        ESP_ERROR_CHECK(e);
+    }
+    e = esp_event_loop_create_default();
+    if (e != ESP_OK && e != ESP_ERR_INVALID_STATE) {
+        ESP_ERROR_CHECK(e);
+    }
+    if (esp_netif_get_handle_from_ifkey("WIFI_STA_DEF") == NULL) {
+        esp_netif_create_default_wifi_sta();
+    }
     ESP_ERROR_CHECK(esp_wifi_init(&init));
     ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, &wifi_event_handler, NULL));
     ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, &wifi_event_handler, NULL));
@@ -146,28 +155,53 @@ static void wifi_start(void)
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &wc));
     ESP_ERROR_CHECK(esp_wifi_start());
-    ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_NONE));     /* no power saving: it adds delay to every message */
+    ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_NONE));
 }
 
-void app_main(void)
+void esp32b_init(void)
 {
-    net_say("ESP32 B %s starting: Wi-Fi \"%s\", gateway %s:%d", FW_VERSION, WIFI_SSID, GATEWAY_IP, GATEWAY_PORT);
+    setvbuf(stdout, NULL, _IONBF, 0);
+    net_say("ESP32 B fw=%s starting: Wi-Fi \"%s\", gateway %s:%d (enc=%d relay=%d sleep=%d ota=%d)",
+            FW_VERSION, WIFI_SSID, GATEWAY_IP, GATEWAY_PORT,
+            BONUS_ENCRYPT_ENABLE, BONUS_RELAY_ENABLE, BONUS_SLEEP_ENABLE, BONUS_OTA_ENABLE);
     if (strcmp(WIFI_SSID, "CHANGE_ME") == 0) {
         net_say("WARNING: no Wi-Fi name set. Copy secrets.example.h to secrets.h, edit it, then build and flash again.");
     }
+
     led_setup();
+    bonus_ota_init();
+    bonus_sleep_init();
+
+    if (bonus_crypto_init(BONUS_AES_KEY_HEX)) {
+        net_say("[CRYPTO] AES-256-GCM initialized (32-byte key, 12-byte TRNG nonce, 16-byte tag)");
+    } else {
+        net_say("[CRYPTO] WARNING: invalid BONUS_AES_KEY_HEX");
+    }
+
     station_init(&s_station, NULL, log_cb, NULL);
     link_init(&s_station, GATEWAY_IP, GATEWAY_PORT);
     wifi_start();
 
-    /* benchmark mode: each protocol waits for test records in its own task */
+    /* Milestone 2 benchmark listeners */
     xTaskCreate(bench_tcp_task, "bench_tcp", 4096, NULL, 5, NULL);
     xTaskCreate(bench_udp_task, "bench_udp", 4096, NULL, 5, NULL);
     xTaskCreate(bench_modbus_task, "bench_modbus", 4096, NULL, 5, NULL);
     bench_mqtt_start();
+}
 
+void esp32b_loop_once(void)
+{
+    link_step(&s_station);
+    led_update();
+    bonus_sleep_check(&s_station, link_is_online(), now_ms());
+}
+
+#ifndef ARDUINO
+void app_main(void)
+{
+    esp32b_init();
     for (;;) {
-        link_step(&s_station);
-        led_update();
+        esp32b_loop_once();
     }
 }
+#endif

@@ -52,6 +52,12 @@ def main(argv=None) -> int:
     p.add_argument("--b-port", type=int, default=5000, help="TCP port for ESP32 B (default 5000)")
     p.add_argument("--mqtt", default="", metavar="HOST", help="address of the MQTT broker, e.g. 127.0.0.1. Its password is read "
                                                                "from the environment variable MQTT_PASSWORD. Without it MQTT is off.")
+    p.add_argument("--encrypt", action="store_true", help="Bonus 3: enable AES-256-GCM encryption on ESP32 B TCP :5000")
+    p.add_argument("--aes-key", default="", help="Bonus 3: 64-hex-char AES-256 key (or BONUS_AES_KEY env var)")
+    p.add_argument("--relay-broker", default="", help="Bonus 2: cloud MQTTS broker for cross-network relay (e.g. broker.hivemq.com)")
+    p.add_argument("--relay-port", type=int, default=8883, help="Bonus 2: cloud MQTTS broker port (default 8883)")
+    p.add_argument("--relay-channel", default="", help="Bonus 2: private session channel name on the relay broker")
+    p.add_argument("--ota-bin", default="", metavar="FILE", help="Bonus 4: ESP32 B firmware .bin to serve at /ota/firmware.bin")
     p.add_argument("--ui-dir", metavar="DIR", help="folder with the dashboard (index.html); served at / on the HTTP port")
     p.add_argument("--log-dir", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "logs"),
                    help="where the evidence log files go (default: logs next to gateway.py)")
@@ -64,6 +70,17 @@ def main(argv=None) -> int:
     cfg.b_host, cfg.b_port = args.b_host, args.b_port
     cfg.serial_baud = args.baud
     cfg.mqtt_host = args.mqtt
+    if args.encrypt:
+        cfg.encrypt_b = True
+    if args.aes_key:
+        cfg.aes_key_hex = args.aes_key
+    if args.relay_broker:
+        cfg.relay_broker = args.relay_broker
+    cfg.relay_port = args.relay_port
+    if args.relay_channel:
+        cfg.relay_channel = args.relay_channel
+    if args.ota_bin:
+        cfg.ota_bin_path = args.ota_bin
     apply_overrides(cfg, args.set)
     if args.ui_dir and not os.path.isfile(os.path.join(args.ui_dir, "index.html")):
         raise SystemExit(f"--ui-dir: no index.html in {args.ui_dir}")

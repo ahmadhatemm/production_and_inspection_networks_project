@@ -32,6 +32,17 @@ class Config:
     bench_udp_port: int = 6002
     bench_modbus_port: int = 502
 
+    # ---- Bonuses: Encryption, Cross-Network Cloud Relay, OTA ---------------------
+    encrypt_b: bool = False             # Bonus 3: require AES-256-GCM on TCP :5000
+    aes_key_hex: str = os.environ.get(
+        "BONUS_AES_KEY",
+        "4d43543433315f424f4e55535f4145533235365f47434d5f4b45595f32303236",
+    )
+    relay_broker: str = ""              # Bonus 2: e.g. "broker.hivemq.com" (empty = off)
+    relay_port: int = 8883              # MQTTS TLS port
+    relay_channel: str = os.environ.get("BONUS_RELAY_CHANNEL", "mct431-yousef-demo")
+    ota_bin_path: str = ""              # Bonus 4: path to compiled ESP32 B firmware .bin
+
     # ---- Reliability (contract) -----------------------------------------------
     ack_timeout_ms: int = 500           # wait this long for an acknowledgement
     max_tries: int = 4                  # first send + 3 retries, same bytes every time

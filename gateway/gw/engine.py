@@ -125,6 +125,8 @@ class Engine:
         self.aframer = sp.AFramer()
         self.a_rx_seq: Optional[int] = None
         self.b_hello = False
+        self.b_fw: Optional[str] = None
+        self.b_wake_count: int = 0
         self.b_config: Optional[int] = None             # cmd_id of the newest CONFIG sent to B
         self.b_cfg_confirmed = False                    # B has confirmed it: jobs may be sent
         self.next_job_id = cfg.job_id_start if cfg.job_id_start is not None else random.randint(1, 2 ** 31)
@@ -556,6 +558,12 @@ class Engine:
                 self._on_config_done(msg, now)
             elif msg["type"] == "JOB_RESULT":
                 self._on_job_result(msg, now)
+            elif msg["type"] == "OTA_STATUS":
+                self._event(f"esp32_b OTA status={msg.get('status')} version={msg.get('version')} detail={msg.get('detail', '')}")
+                self._emit("ota_status", **{k: v for k, v in msg.items() if k != "type"})
+            elif msg["type"] == "SLEEP":
+                self._event(f"esp32_b entering Deep Sleep reason={msg.get('reason')} wake_s={msg.get('wake_s')}")
+                self._emit("device_sleep", device=self.b.name, **{k: v for k, v in msg.items() if k != "type"})
             elif msg["type"] != "HEARTBEAT":
                 self._ignore("b_unexpected_type", f"message type {msg['type']} from esp32_b ignored")
             self._dispatch(now)
@@ -575,6 +583,8 @@ class Engine:
             self._device_lost(self.b, now, "second HELLO on one connection")
             return
         self.b_hello = True
+        self.b_fw = str(msg.get("fw")) if msg.get("fw") is not None else None
+        self.b_wake_count = int(msg.get("wake_count", 0)) if isinstance(msg.get("wake_count"), int) else 0
         self.b.next_hb, self.b.hb_seq = now, 0
         self._heard_from(self.b, now)
         if self.params["N"] is not None:                    # a board that has just started knows no N, K or time

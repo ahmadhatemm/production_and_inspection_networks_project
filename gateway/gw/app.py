@@ -6,6 +6,7 @@ events arrive as callbacks on the same thread, so the engine is never entered tw
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 import threading
@@ -37,7 +38,7 @@ class _IO:
         return self.gw.serial.write(frame)
 
     def send_b(self, body: bytes) -> bool:
-        return self.gw.bserver.send(body)
+        return self.gw.send_b(body)
 
     def close_b(self) -> None:
         self.gw.bserver.close_current()
@@ -70,8 +71,22 @@ class Gateway:
         self.evidence = Evidence(log_dir, verbose=verbose, console=console)
         self.engine = Engine(cfg, _IO(self))
         self.serial = SerialLink(serial_port, cfg.serial_baud, self.log)
+        self.cipher = None
+        if cfg.encrypt_b or cfg.relay_broker:
+            from .crypto import PayloadCipher
+            self.cipher = PayloadCipher(cfg.aes_key_hex)
+        tcp_cipher = self.cipher if cfg.encrypt_b else None
         self.bserver = BServer(cfg.b_host, cfg.b_port, cfg.tcp_max_body,
-                               on_message=self._on_b_message, on_closed=self._on_b_closed, log=self.log)
+                               on_message=self._on_b_tcp_message, on_closed=self._on_b_closed,
+                               log=self.log, cipher=tcp_cipher)
+        self.relay = None                          # Bonus 2: CloudRelay over MQTTS TLS + AES-256-GCM
+        self.b_transport = "tcp"                   # active ESP32 B transport: "tcp" or "relay"
+        self.ota_bin_bytes: Optional[bytes] = None
+        self.ota_bin_sha256: str = ""
+        self.ota_status: dict = {"status": "idle"}
+        self.last_sleep: Optional[dict] = None
+        if cfg.ota_bin_path and os.path.isfile(cfg.ota_bin_path):
+            self.load_ota_file(cfg.ota_bin_path)
         self.clients: set = set()                  # one queue per connected WebSocket
         self.mqtt = None                           # the MqttBridge, if a broker was given
         self.bench_stop = threading.Event()
@@ -156,13 +171,64 @@ class Gateway:
         self.serial.paused = False
         self.engine.benchmark_done(error)
 
-    # ---- callbacks from the TCP server -------------------------------------------
+    # ---- callbacks from ESP32 B (TCP or Cloud Relay) -----------------------------
 
-    def _on_b_message(self, body: bytes) -> None:
+    def load_ota_file(self, path: str) -> int:
+        with open(path, "rb") as f:
+            data = f.read()
+        self.set_ota_bytes(data)
+        self.log("SYS", f"OTA firmware loaded from {path} ({len(data)} bytes, sha256={self.ota_bin_sha256[:16]}...)")
+        return len(data)
+
+    def set_ota_bytes(self, data: bytes) -> None:
+        self.ota_bin_bytes = data
+        self.ota_bin_sha256 = hashlib.sha256(data).hexdigest()
+
+    def send_b(self, body: bytes) -> bool:
+        if self.b_transport == "relay" and self.relay is not None and self.relay.connected():
+            return self.relay.send(body)
+        if self.bserver.connected():
+            return self.bserver.send(body)
+        if self.relay is not None and self.relay.connected():
+            return self.relay.send(body)
+        return False
+
+    def _track_b_bonus(self, body: bytes) -> None:
+        try:
+            obj = json.loads(body.decode("utf-8"))
+        except Exception:
+            return
+        if not isinstance(obj, dict):
+            return
+        t = obj.get("type")
+        if t == "OTA_STATUS":
+            self.ota_status = {k: v for k, v in obj.items() if k != "type"}
+        elif t == "SLEEP":
+            self.last_sleep = {k: v for k, v in obj.items() if k != "type"}
+
+    def _on_b_tcp_message(self, body: bytes) -> None:
+        self.b_transport = "tcp"
+        self._track_b_bonus(body)
         self.engine.on_b_message(body, self.now())
 
+    def _on_b_relay_message(self, body: bytes) -> None:
+        self.b_transport = "relay"
+        self._track_b_bonus(body)
+        now = self.now()
+        try:
+            obj = json.loads(body.decode("utf-8"))
+            if isinstance(obj, dict) and obj.get("type") == "HELLO" and self.engine.b.connected:
+                self.engine.on_b_closed(now)        # clean session reset on relay reconnect/wake/OTA reboot
+        except Exception:
+            pass
+        self.engine.on_b_message(body, now)
+
+    def _on_b_message(self, body: bytes) -> None:
+        self._on_b_tcp_message(body)
+
     def _on_b_closed(self) -> None:
-        self.engine.on_b_closed(self.now())
+        if self.b_transport == "tcp":
+            self.engine.on_b_closed(self.now())
 
     # ---- running -----------------------------------------------------------------
 
@@ -184,12 +250,28 @@ class Gateway:
             from .mqtt_bridge import MqttBridge    # only needs paho-mqtt when MQTT is used
             self.mqtt = MqttBridge(self.cfg, asyncio.get_running_loop(), self.run_command, self.log)
             self.mqtt.start()
+        if self.cfg.relay_broker and self.cipher is not None:
+            from .cloud_relay import CloudRelay
+            self.relay = CloudRelay(
+                self.cfg.relay_broker,
+                self.cfg.relay_port,
+                self.cfg.relay_channel,
+                self.cipher,
+                asyncio.get_running_loop(),
+                self._on_b_relay_message,
+                self.log,
+            )
+            self.relay.start()
+        if self.cfg.encrypt_b:
+            self.log("SYS", "AES-256-GCM payload encryption ENABLED on ESP32 B TCP link")
         self._ticker = asyncio.ensure_future(self._tick_loop())
 
     async def stop(self) -> None:
         self.bench_stop.set()
         if self.bench_task is not None:
             await self.bench_task                  # it stops within about a second
+        if self.relay is not None:
+            self.relay.stop()
         if self.mqtt is not None:
             self.mqtt.stop()
         if self._ticker is not None:
